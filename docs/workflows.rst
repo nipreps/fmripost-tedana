@@ -16,8 +16,13 @@ A (very) high-level view of the simplest pipeline is presented below:
     :graph2use: orig
     :simple_form: yes
 
-    from fmripost_tedana.workflows.tests import mock_config
+<<<<<<< HEAD
+    from fmripost_tedana.utils.docs import mock_config
     from fmripost_tedana.workflows.base import init_single_subject_wf
+=======
+    from fmripost_template.utils.docs import mock_config
+    from fmripost_template.workflows.base import init_single_subject_wf
+>>>>>>> template/move-tests
 
     with mock_config():
         wf = init_single_subject_wf('01')

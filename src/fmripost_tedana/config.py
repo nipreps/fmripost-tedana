@@ -21,7 +21,7 @@
 #     https://www.nipreps.org/community/licensing/
 #
 r"""
-A Python module to maintain unique, run-wide *fMRIPost-template* settings.
+A Python module to maintain unique, run-wide *fMRIPost-tedana* settings.
 
 This module implements the memory structures to keep a consistent, singleton config.
 Settings are passed across processes via filesystem, and a copy of the settings for
@@ -34,7 +34,7 @@ the settings to hard disk in *ToML* format, which looks like:
 .. literalinclude:: ../fmripost_tedana/data/tests/config.toml
    :language: toml
    :name: fmripost_tedana.toml
-   :caption: **Example file representation of fMRIPost-template settings**.
+   :caption: **Example file representation of fMRIPost-tedana settings**.
 
 This config file is used to pass the settings across processes,
 using the :py:func:`~fmripost_tedana.config.load` function.
@@ -209,6 +209,48 @@ except Exception:  # noqa: S110, BLE001
 DEBUG_MODES = ('compcor', 'fieldmaps', 'pdb')
 
 
+def _serialize_query(value):
+    """Write a PyBIDS ``Query`` as its ``repr`` (e.g., ``'<Query.NONE: 1>'``) for TOML.
+
+    Lists are processed element-wise, and every other value is returned unchanged.
+    A list may then mix types (e.g., ``[1, Query.ANY]`` becomes
+    ``[1, '<Query.REQUIRED: 2>']``, as ``ANY`` is an alias of ``REQUIRED``),
+    which TOML 1.0 allows, so :func:`load` reads ``config.toml`` with :mod:`tomllib`.
+    """
+    from bids.layout import Query
+
+    if isinstance(value, list | tuple):
+        return [_serialize_query(val) for val in value]
+
+    if isinstance(value, Query):
+        return repr(value)
+
+    return value
+
+
+def _unserialize_query(value):
+    """Restore a PyBIDS ``Query`` written to ``config.toml``.
+
+    TOML has no enum type, so a ``Query`` in ``execution.bids_filters`` is written as
+    its ``repr`` (e.g., ``'<Query.NONE: 1>'``). Only strings of exactly that form are
+    converted; every other value (strings, numbers, booleans, ``None``, ``Query``
+    members) is returned unchanged, and lists are processed element-wise.
+    """
+    import re
+
+    from bids.layout import Query
+
+    if isinstance(value, list | tuple):
+        return [_unserialize_query(val) for val in value]
+
+    if isinstance(value, str):
+        match = re.fullmatch(r'<Query\.([A-Z_]+): -?\d+>', value)
+        if match and match.group(1) in Query.__members__:
+            return Query[match.group(1)]
+
+    return value
+
+
 class _Config:
     """An abstract class forbidding instantiation."""
 
@@ -279,7 +321,7 @@ class environment(_Config):
     Read-only options regarding the platform and environment.
 
     Crawls runtime descriptive settings (e.g., default FreeSurfer license,
-    execution environment, nipype and *fMRIPost-template* versions, etc.).
+    execution environment, nipype and *fMRIPost-tedana* versions, etc.).
     The ``environment`` section is not loaded in from file,
     only written out when settings are exported.
     This config section is useful when reporting issues,
@@ -305,7 +347,7 @@ class environment(_Config):
     templateflow_version = _tf_ver
     """The TemplateFlow client version installed."""
     version = __version__
-    """*fMRIPost-template*'s version."""
+    """*fMRIPost-tedana*'s version."""
 
 
 class nipype(_Config):
@@ -416,7 +458,7 @@ class execution(_Config):
     md_only_boilerplate = False
     """Do not convert boilerplate from MarkDown to LaTex and HTML."""
     notrack = False
-    """Do not collect telemetry information for *fMRIPost-template*."""
+    """Do not collect telemetry information for *fMRIPost-tedana*."""
     track_carbon = False
     """Tracks power draws using CodeCarbon package."""
     country_code = 'CAN'
@@ -458,6 +500,17 @@ class execution(_Config):
     )
 
     @classmethod
+    def get(cls):
+        """Return defined settings, with PyBIDS ``Query`` filter values serialized."""
+        out = super().get()
+        if out.get('bids_filters'):
+            out['bids_filters'] = {
+                entity: _serialize_query(values) for entity, values in out['bids_filters'].items()
+            }
+
+        return out
+
+    @classmethod
     def init(cls):
         """Create a new BIDS Layout accessible with :attr:`~execution.layout`."""
         if cls.fs_license_file and Path(cls.fs_license_file).is_file():
@@ -495,23 +548,10 @@ class execution(_Config):
             cls.bids_database_dir = _db_path
         cls.layout = cls._layout
         if cls.bids_filters:
-            from bids.layout import Query
-
-            def _process_value(value):
-                """Convert string with "Query" in it to Query object."""
-                if isinstance(value, list):
-                    return [_process_value(val) for val in value]
-                else:
-                    return (
-                        getattr(Query, value[7:-4])
-                        if not isinstance(value, Query) and 'Query' in value
-                        else value
-                    )
-
             # unserialize pybids Query enum values
-            for acq, filters in cls.bids_filters.items():
-                for k, v in filters.items():
-                    cls.bids_filters[acq][k] = _process_value(v)
+            cls.bids_filters = {
+                entity: _unserialize_query(values) for entity, values in cls.bids_filters.items()
+            }
 
         dataset_links = {
             'input': cls.bids_dir,
@@ -540,7 +580,7 @@ class workflow(_Config):
     """Configure the particular execution graph of this workflow."""
 
     ignore = None
-    """Ignore particular steps for *fMRIPost-template*."""
+    """Ignore particular steps for *fMRIPost-tedana*."""
     cifti_output = None
     """Generate HCP Grayordinates, accepts either ``'91k'`` (default) or ``'170k'``."""
     dummy_scans = None
@@ -665,13 +705,15 @@ def load(filename, skip=None, init=True):
     Arguments
     ---------
     filename : :py:class:`os.PathLike`
-        TOML file containing fMRIPost-template configuration.
+        TOML file containing fMRIPost-tedana configuration.
     skip : dict or None
         Sets of values to ignore during load, keyed by section name
     init : `bool` or :py:class:`~collections.abc.Container`
         Initialize all, none, or a subset of configurations.
     """
-    from toml import loads
+    # TOML 1.0 (unlike the ``toml`` package's reader) allows arrays of mixed types,
+    # such as BIDS filters mixing values and serialized ``Query`` members
+    from tomllib import loads
 
     skip = skip or {}
 

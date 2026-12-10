@@ -4,7 +4,6 @@
         "raw": {
             "bold_raw": {
                 "datatype": "func",
-                "echo": null,
                 "part": [
                     "mag",
                     null
@@ -131,8 +130,9 @@
             },
             "boldref2fmap": {
                 "datatype": "func",
-                "from": "orig",
+                "from": ["boldref", "run"],
                 "mode": "image",
+                "desc": [null, "fmap"],
                 "suffix": "xfm",
                 "extension": ".txt"
             },

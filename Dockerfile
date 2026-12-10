@@ -1,4 +1,4 @@
-# fMRIPost-template Docker Container Image distribution
+# fMRIPost-tedana Docker Container Image distribution
 #
 # MIT License
 #
@@ -78,6 +78,15 @@ RUN mkdir /opt/workbench && \
     rm -rf /opt/workbench/libs_linux64_software_opengl /opt/workbench/plugins_linux64 && \
     strip --remove-section=.note.ABI-tag /opt/workbench/libs_linux64/libQt5Core.so.5
 
+#
+# Pre-fetch templates
+#
+FROM ghcr.io/astral-sh/uv:python3.14-alpine AS templates
+ENV TEMPLATEFLOW_HOME="/templateflow"
+RUN uv pip install --system templateflow
+COPY scripts/fetch_templates.py fetch_templates.py
+RUN python fetch_templates.py
+
 # Micromamba
 FROM downloader AS micromamba
 
@@ -89,7 +98,7 @@ RUN apt-get update && \
 
 WORKDIR /
 # Bump the date to current to force update micromamba
-RUN echo "2024.02.06"
+RUN echo "2026.12.10"
 RUN curl -Ls https://micro.mamba.pm/api/micromamba/linux-64/latest | tar -xvj bin/micromamba
 
 ENV MAMBA_ROOT_PREFIX="/opt/conda"
@@ -184,7 +193,7 @@ ENV HOME="/home/fmripost_tedana" \
     LD_LIBRARY_PATH="/usr/lib/x86_64-linux-gnu:$LD_LIBRARY_PATH"
 
 COPY --from=micromamba /bin/micromamba /bin/micromamba
-COPY --from=micromamba /opt/conda/envs/fmripost_tedana /opt/conda/envs/fmripost_template
+COPY --from=micromamba /opt/conda/envs/fmripost_tedana /opt/conda/envs/fmripost_tedana
 
 ENV MAMBA_ROOT_PREFIX="/opt/conda"
 RUN micromamba shell init -s bash && \
@@ -193,12 +202,9 @@ ENV PATH="/opt/conda/envs/fmripost_tedana/bin:$PATH" \
     CPATH="/opt/conda/envs/fmripost_tedana/include:$CPATH" \
     LD_LIBRARY_PATH="/opt/conda/envs/fmripost_tedana/lib:$LD_LIBRARY_PATH"
 
-# Precaching atlases
-COPY scripts/fetch_templates.py fetch_templates.py
-RUN python fetch_templates.py && \
-    rm fetch_templates.py && \
-    find $HOME/.cache/templateflow -type d -exec chmod go=u {} + && \
-    find $HOME/.cache/templateflow -type f -exec chmod go=u {} +
+# Templates that (nearly) every run uses; see scripts/fetch_templates.py
+COPY --link --from=templates /templateflow /home/fmripost_tedana/.cache/templateflow
+RUN chmod -R go=u $HOME/.cache/templateflow
 
 # FSL environment
 ENV LANG="C.UTF-8" \
@@ -217,7 +223,7 @@ ENV LANG="C.UTF-8" \
 ENV MKL_NUM_THREADS=1 \
     OMP_NUM_THREADS=1
 
-# Installing fMRIPost-template
+# Installing fMRIPost-tedana
 COPY --from=src /src/dist/*.whl .
 RUN pip install --no-cache-dir $( ls *.whl )[test]
 
@@ -230,14 +236,14 @@ ENV IS_DOCKER_8395080871=1
 
 RUN ldconfig
 WORKDIR /tmp
-ENTRYPOINT ["/opt/conda/envs/fmripost_tedana/bin/fmripost-template"]
+ENTRYPOINT ["/opt/conda/envs/fmripost_tedana/bin/fmripost-tedana"]
 
 ARG BUILD_DATE
 ARG VCS_REF
 ARG VERSION
 LABEL org.label-schema.build-date=$BUILD_DATE \
-      org.label-schema.name="fMRIPost-template" \
-      org.label-schema.description="fMRIPost-template - A template fMRI post-processing workflow" \
+      org.label-schema.name="fMRIPost-tedana" \
+      org.label-schema.description="fMRIPost-tedana - A template fMRI post-processing workflow" \
       org.label-schema.url="https://fmripost_tedana.org" \
       org.label-schema.vcs-ref=$VCS_REF \
       org.label-schema.vcs-url="https://github.com/nipreps/fmripost_tedana" \

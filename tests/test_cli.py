@@ -22,7 +22,7 @@
 #
 """Command-line interface tests.
 
-The tests in this file run the full fMRIPost-template workflow on test data
+The tests in this file run the full fMRIPost-tedana workflow on test data
 and check the outputs against a list of expected files.
 """
 
@@ -36,17 +36,17 @@ from fmripost_tedana.cli import run
 from fmripost_tedana.cli.parser import parse_args
 from fmripost_tedana.cli.workflow import build_boilerplate, build_workflow
 from fmripost_tedana.reports.core import generate_reports
-from fmripost_tedana.tests.utils import (
+from fmripost_tedana.utils.bids import write_derivative_description
+from tests.utils import (
     check_generated_files,
     download_test_data,
     get_test_data_path,
 )
-from fmripost_tedana.utils.bids import write_derivative_description
 
 
 @pytest.mark.integration
 def test_ds000001(data_dir, output_dir, working_dir):
-    """Run fMRIPost-template on ds000001 fMRIPrep derivatives."""
+    """Run fMRIPost-tedana on ds000001 fMRIPrep derivatives."""
     test_name = 'test_ds000001'
 
     fmriprep_dir = download_test_data('ds000001', data_dir)
