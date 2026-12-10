@@ -383,6 +383,100 @@ def collect_derivatives(
     return derivs_cache
 
 
+def collect_echoes(
+    derivatives_dataset: Path | BIDSLayout,
+    entities: dict,
+    spec: dict | None = None,
+) -> list[str]:
+    """Collect the preprocessed BOLD series of each echo, in the native BOLD space.
+
+    fMRIPrep writes these with ``--me-output-echos``.
+
+    Parameters
+    ----------
+    derivatives_dataset : Path | BIDSLayout
+        Path to an fMRIPrep derivatives dataset or a BIDSLayout of it.
+    entities : dict
+        Entities to filter the files with, e.g., those of one run (see :func:`run_entities`)
+        or a subject's BIDS filters. ``"*"`` stands for any value.
+    spec : dict | None
+        Query of the echoes. The ``bold_echos`` query of ``io_spec.json`` by default.
+
+    Returns
+    -------
+    list[str]
+        The files, sorted by run and echo number.
+
+    Examples
+    --------
+    >>> from fmripost_tedana.utils.docs import _write_skeleton
+    >>> from tempfile import mkdtemp
+    >>> root = _write_skeleton(mkdtemp())
+    >>> for echo_file in collect_echoes(root, {'subject': '01'}):
+    ...     print(Path(echo_file).name)
+    sub-01_task-rest_echo-1_desc-preproc_bold.nii.gz
+    sub-01_task-rest_echo-2_desc-preproc_bold.nii.gz
+    sub-01_task-rest_echo-3_desc-preproc_bold.nii.gz
+    """
+    from bids.layout import Query
+
+    if spec is None:
+        spec = json.loads(load_data.readable('io_spec.json').read_text())['queries']['echoes'][
+            'bold_echos'
+        ]
+
+    layout = derivatives_dataset
+    if not isinstance(layout, BIDSLayout):
+        layout = BIDSLayout(layout, config=['bids', 'derivatives'], validate=False)
+
+    query = {**entities, **spec}
+    query = {key: Query.ANY if value == '*' else value for key, value in query.items()}
+    files = layout.get(return_type='filename', **query)
+
+    def _sort_key(fname):
+        return drop_echo(fname), int(parse_file_entities(fname)['echo'])
+
+    return sorted(files, key=_sort_key)
+
+
+def get_echo_times(echo_files: list[str], layouts: Iterable[BIDSLayout] = ()) -> list[float]:
+    """Read the echo time of each file, in seconds, from its JSON sidecar.
+
+    The sidecar next to each file is read first. When it has no ``EchoTime``,
+    the metadata of the file in each of ``layouts`` is tried in turn.
+
+    Examples
+    --------
+    >>> from fmripost_tedana.utils.docs import _write_skeleton
+    >>> from tempfile import mkdtemp
+    >>> root = _write_skeleton(mkdtemp())
+    >>> get_echo_times(collect_echoes(root, {'subject': '01'}))
+    [0.015, 0.03, 0.045]
+    """
+    echo_times = []
+    for echo_file in echo_files:
+        echo_time = None
+        sidecar = Path(re.sub(r'\.nii(\.gz)?$', '.json', str(echo_file)))
+        if sidecar.is_file():
+            echo_time = json.loads(sidecar.read_text()).get('EchoTime')
+
+        for layout in layouts:
+            if echo_time is not None:
+                break
+
+            try:
+                echo_time = layout.get_metadata(str(echo_file)).get('EchoTime')
+            except (KeyError, ValueError):
+                continue
+
+        if echo_time is None:
+            raise ValueError(f'Echo time of {echo_file} not found in its metadata.')
+
+        echo_times.append(float(echo_time))
+
+    return echo_times
+
+
 def check_output_spaces(derivs_cache: dict, spaces: SpatialReferences) -> None:
     """Check that the BOLD data, or transforms to resample it, exist in each output space.
 
@@ -460,6 +554,11 @@ def write_bidsignore(deriv_dir):
         '*_bold.func.gii',
         '*_mixing.tsv',
         '*_timeseries.tsv',
+        '*_components.nii.gz',
+        '*_metrics.tsv',
+        '*_metrics.json',
+        '*_T2starmap.nii.gz',
+        '*_S0map.nii.gz',
     )
     ignore_file = Path(deriv_dir) / '.bidsignore'
 
@@ -500,7 +599,7 @@ def write_derivative_description(input_dir, output_dir, dataset_links=None):
         desc = json.load(fobj)
 
     # Update dataset description
-    desc['Name'] = 'fMRIPost-tedana- ICA-template Postprocessing Outputs'
+    desc['Name'] = 'fMRIPost-tedana: multi-echo denoising outputs'
     desc['BIDSVersion'] = '1.9.0dev'
     desc['DatasetType'] = 'derivative'
     desc['HowToAcknowledge'] = 'Include the generated boilerplate in the methods section.'

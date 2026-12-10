@@ -35,9 +35,12 @@ from fmripost_tedana.data import load as load_data
 
 
 def _write_skeleton(root):
-    """Write a minimal fMRIPrep derivatives dataset with one BOLD run of sub-01.
+    """Write a minimal fMRIPrep derivatives dataset with one multi-echo BOLD run of sub-01.
 
-    The BOLD series is a tiny image: building the workflows reads its header only.
+    The run has three echoes in the native BOLD space (as written by fMRIPrep's
+    ``--me-output-echos``), a brain mask and confounds, as well as the combined
+    series in MNI152NLin6Asym space.
+    The BOLD series are tiny images: building the workflows reads their headers only.
     """
     import nibabel as nb
     import numpy as np
@@ -55,12 +58,21 @@ def _write_skeleton(root):
     )
     func_dir = root / 'sub-01' / 'func'
     func_dir.mkdir(parents=True)
-    stem = 'sub-01_task-rest_space-MNI152NLin6Asym_res-2_desc-preproc_bold'
     bold = nb.Nifti1Image(np.zeros((2, 2, 2, 10), dtype=np.int16), np.diag([2, 2, 2, 1]))
     bold.header.set_xyzt_units('mm', 'sec')
     bold.header['pixdim'][4] = 2.0
-    bold.to_filename(func_dir / f'{stem}.nii.gz')
     mask = nb.Nifti1Image(np.ones(bold.shape[:3], dtype=np.uint8), bold.affine)
+    for echo in (1, 2, 3):
+        stem = f'sub-01_task-rest_echo-{echo}_desc-preproc_bold'
+        bold.to_filename(func_dir / f'{stem}.nii.gz')
+        (func_dir / f'{stem}.json').write_text(
+            json.dumps({'RepetitionTime': 2.0, 'EchoTime': round(0.015 * echo, 3)}),
+        )
+
+    mask.to_filename(func_dir / 'sub-01_task-rest_desc-brain_mask.nii.gz')
+
+    stem = 'sub-01_task-rest_space-MNI152NLin6Asym_res-2_desc-preproc_bold'
+    bold.to_filename(func_dir / f'{stem}.nii.gz')
     mask.to_filename(func_dir / f'{stem.replace("desc-preproc_bold", "desc-brain_mask")}.nii.gz')
     (func_dir / f'{stem}.json').write_text(json.dumps({'RepetitionTime': 2.0}))
     columns = ['trans_x', 'trans_y', 'trans_z', 'rot_x', 'rot_y', 'rot_z']

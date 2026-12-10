@@ -27,6 +27,7 @@ dependencies = [
   "pybids >= 0.21",
   "sdcflows @ git+https://github.com/nipreps/sdcflows.git@main",
   "smriprep @ git+https://github.com/nipreps/smriprep.git@main",
+  "tedana >= 26.1.0",
   "typer",
 ]
 dynamic = ["version"]

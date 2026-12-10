@@ -31,6 +31,7 @@ fMRIPost-tedana workflows
 """
 
 import os
+import re
 import sys
 from collections import defaultdict
 from copy import deepcopy
@@ -254,17 +255,18 @@ def bold_filters(subject_id: str) -> dict:
 def collect_bold_files(subject_id: str) -> dict:
     """Collect the BOLD runs of a subject to postprocess.
 
-    In raw+derivatives mode (``--derivatives``), there is one run per raw BOLD series,
-    and a multi-echo run is listed once, by its first echo
+    A multi-echo run is listed once, by its first echo
     (see :func:`~fmripost_tedana.utils.bids.first_echoes`).
-    In derivatives-only mode, there is one run per preprocessed BOLD series in
-    MNI152NLin6Asym space. Both are restricted by :func:`bold_filters`.
+    In raw+derivatives mode (``--derivatives``), there is one run per raw BOLD series.
+    In derivatives-only mode, there is one run per series of preprocessed echoes
+    in the native BOLD space (see :func:`~fmripost_tedana.utils.bids.collect_echoes`).
+    Both are restricted by :func:`bold_filters`.
 
     Returns the collected data, with the list of BOLD runs under the ``'bold'`` key.
     """
     from bids.utils import listify
 
-    from fmripost_tedana.utils.bids import collect_derivatives, first_echoes
+    from fmripost_tedana.utils.bids import collect_derivatives, collect_echoes, first_echoes
 
     filters = bold_filters(subject_id)
 
@@ -290,37 +292,44 @@ def collect_bold_files(subject_id: str) -> dict:
         allow_multiple=True,
         spaces=None,
     )
-    # Patch standard-space BOLD files into 'bold' key
-    subject_data['bold'] = listify(subject_data['bold_mni152nlin6asym'])
+    # tedana denoises the echoes in the native BOLD space
+    subject_data['bold'] = first_echoes(collect_echoes(config.execution.layout, filters))
     return subject_data
 
 
 def init_single_run_wf(bold_file):
-    """Set up a single-run workflow for fMRIPost-tedana."""
+    """Set up a single-run workflow for fMRIPost-tedana.
+
+    The preprocessed echoes of the run, in the native BOLD space, its brain mask and
+    its confounds are collected from the derivatives, and denoised with tedana
+    (see :func:`~fmripost_tedana.workflows.tedana.init_tedana_wf`).
+    """
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
 
     from fmripost_tedana.utils.bids import (
-        check_output_spaces,
         collect_derivatives,
+        collect_echoes,
         drop_echo,
+        get_echo_times,
         run_entities,
     )
+    from fmripost_tedana.workflows.tedana import init_tedana_wf
 
-    spaces = config.workflow.spaces
-
-    # Outputs of a multi-echo run describe fMRIPrep's combined series, which has no echo
-    name_source = drop_echo(bold_file)
+    # Outputs describe the combined series of the run, which has no echo,
+    # in the native BOLD space, which has no space entity
+    name_source = re.sub(r'_(space|res|desc)-[a-zA-Z0-9]+(?=_)', '', drop_echo(bold_file))
 
     workflow = Workflow(name=_get_wf_name(name_source, 'single_run'))
     workflow.__desc__ = ''
 
     # Only the entities that identify the run, so neither entities of other runs
-    # nor those of this file (e.g., space-MNI152NLin6Asym) leak into derivative queries
+    # nor those of this file (e.g., echo-1) leak into derivative queries
     entities = run_entities(bold_file)
 
+    # tedana denoises the data in the native BOLD space, so no output spaces are searched
     functional_cache = defaultdict(list, {})
     if config.execution.derivatives:
-        # Collect native-space derivatives and transforms
+        derivatives_datasets = list(config.execution.derivatives.values())
         functional_cache = collect_derivatives(
             raw_dataset=config.execution.layout,
             derivatives_dataset=None,
@@ -329,7 +338,7 @@ def init_single_run_wf(bold_file):
             allow_multiple=False,
             spaces=None,
         )
-        for deriv_dir in config.execution.derivatives.values():
+        for deriv_dir in derivatives_datasets:
             functional_cache = update_dict(
                 functional_cache,
                 collect_derivatives(
@@ -338,24 +347,12 @@ def init_single_run_wf(bold_file):
                     entities=entities,
                     fieldmap_id=None,
                     allow_multiple=False,
-                    spaces=spaces,
+                    spaces=None,
                 ),
             )
 
-        if not functional_cache['bold_confounds']:
-            if config.workflow.dummy_scans is None:
-                raise ValueError(
-                    'No confounds detected. '
-                    'Automatical dummy scan detection cannot be performed. '
-                    'Please set the `--dummy-scans` flag explicitly.'
-                )
-
-            # TODO: Calculate motion parameters from motion correction transform
-            raise ValueError('No confounds detected.')
-
     else:
-        # Collect MNI152NLin6Asym:res-2 derivatives
-        # Only derivatives dataset was passed in, so we expected standard-space derivatives
+        derivatives_datasets = [config.execution.layout]
         functional_cache.update(
             collect_derivatives(
                 raw_dataset=None,
@@ -363,12 +360,26 @@ def init_single_run_wf(bold_file):
                 entities=entities,
                 fieldmap_id=None,
                 allow_multiple=False,
-                spaces=spaces,
+                spaces=None,
             ),
         )
 
-    if spaces is not None:
-        check_output_spaces(functional_cache, spaces)
+    # The echoes come from the first derivatives dataset that has them
+    for derivatives_dataset in derivatives_datasets:
+        echo_files = collect_echoes(derivatives_dataset, entities)
+        if echo_files:
+            break
+
+    if len(echo_files) < 2:
+        raise ValueError(
+            f'tedana needs the preprocessed echoes of a multi-echo run, but {len(echo_files)} '
+            f'were found for {os.path.basename(name_source)}. '
+            'Run fMRIPrep with --me-output-echos to write them.'
+        )
+
+    functional_cache['bold_echos'] = echo_files
+    if not functional_cache['bold_mask_native']:
+        raise ValueError(f'No brain mask in the native BOLD space found for {name_source}.')
 
     config.loggers.workflow.info(
         (
@@ -388,15 +399,37 @@ def init_single_run_wf(bold_file):
             )
         skip_vols = get_nss(functional_cache['bold_confounds'])
 
-    print(skip_vols)  # just to circumvent flake8 warning
+    layouts = [config.execution.layout]
+    echo_times = get_echo_times(echo_files, layouts=layouts)
 
-    # Fill in datasinks seen so far
-    for node in workflow.list_node_names():
-        if node.split('.')[-1].startswith('ds_'):
-            workflow.get_node(node).inputs.base_directory = config.execution.output_dir
-            workflow.get_node(node).inputs.source_file = name_source
+    tedana_wf = init_tedana_wf(
+        bold_file=name_source,
+        echo_times=echo_times,
+        skip_vols=skip_vols,
+        mem_gb=_tedana_mem_gb(echo_files),
+    )
+    tedana_wf.inputs.inputnode.echo_files = echo_files
+    tedana_wf.inputs.inputnode.bold_mask = functional_cache['bold_mask_native']
+    workflow.add_nodes([tedana_wf])
 
     return workflow
+
+
+def _tedana_mem_gb(echo_files):
+    """Estimate the memory tedana needs for a run, in GB.
+
+    tedana holds the echoes in double precision, along with some copies of
+    the combined data. The estimate is capped by the memory given to fMRIPost-tedana.
+    """
+    import nibabel as nb
+    import numpy as np
+
+    n_values = np.prod(nb.load(echo_files[0]).shape)
+    mem_gb = max(1.0, 2 * len(echo_files) * float(n_values) * 8 / 1e9)
+    if config.nipype.memory_gb:
+        mem_gb = min(mem_gb, float(config.nipype.memory_gb))
+
+    return mem_gb
 
 
 def _prefix(subid):
