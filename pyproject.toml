@@ -6,28 +6,27 @@ build-backend = "hatchling.build"
 name = "fmripost-template"
 description = 'A template tool for postprocessing fMRIPrep derivatives'
 readme = "README.rst"
-requires-python = ">=3.10"
+requires-python = ">=3.13"
 license = {file = "LICENSE"}
 keywords = []
 authors = [{name = "The NiPreps Developers", email = "nipreps@gmail.com"}]
 classifiers = [
   "Development Status :: 2 - Pre-Alpha",
   "Programming Language :: Python",
-  "Programming Language :: Python :: 3.10",
-  "Programming Language :: Python :: 3.11",
-  "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
 ]
 dependencies = [
   "acres",
   "fmriprep @ git+https://github.com/nipreps/fmriprep.git@master",
-  "nipype >= 1.8.5",
+  "migas >= 0.4.0",
+  "nipype >= 1.12.0",
   "nireports @ git+https://github.com/nipreps/nireports.git@main",
   "nitransforms >= 24.0.2",
-  "niworkflows @ git+https://github.com/nipreps/niworkflows.git@master",
-  "pybids >= 0.15.6",
+  "niworkflows @ git+https://github.com/nipreps/niworkflows.git@main",
+  "pybids >= 0.21",
   "sdcflows @ git+https://github.com/nipreps/sdcflows.git@main",
-  "smriprep @ git+https://github.com/nipreps/smriprep.git@master",
+  "smriprep @ git+https://github.com/nipreps/smriprep.git@main",
   "typer",
 ]
 dynamic = ["version"]
@@ -148,7 +147,7 @@ exclude = ".*"
 line-length = 99
 
 [tool.ruff.lint]
-extend-select = [
+select = [
   "F",
   "E",
   "W",

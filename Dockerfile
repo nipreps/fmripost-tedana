@@ -78,6 +78,15 @@ RUN mkdir /opt/workbench && \
     rm -rf /opt/workbench/libs_linux64_software_opengl /opt/workbench/plugins_linux64 && \
     strip --remove-section=.note.ABI-tag /opt/workbench/libs_linux64/libQt5Core.so.5
 
+#
+# Pre-fetch templates
+#
+FROM ghcr.io/astral-sh/uv:python3.14-alpine AS templates
+ENV TEMPLATEFLOW_HOME="/templateflow"
+RUN uv pip install --system templateflow
+COPY scripts/fetch_templates.py fetch_templates.py
+RUN python fetch_templates.py
+
 # Micromamba
 FROM downloader AS micromamba
 
@@ -193,12 +202,9 @@ ENV PATH="/opt/conda/envs/fmripost_template/bin:$PATH" \
     CPATH="/opt/conda/envs/fmripost_template/include:$CPATH" \
     LD_LIBRARY_PATH="/opt/conda/envs/fmripost_template/lib:$LD_LIBRARY_PATH"
 
-# Precaching atlases
-COPY scripts/fetch_templates.py fetch_templates.py
-RUN python fetch_templates.py && \
-    rm fetch_templates.py && \
-    find $HOME/.cache/templateflow -type d -exec chmod go=u {} + && \
-    find $HOME/.cache/templateflow -type f -exec chmod go=u {} +
+# Templates that (nearly) every run uses; see scripts/fetch_templates.py
+COPY --link --from=templates /templateflow /home/fmripost_template/.cache/templateflow
+RUN chmod -R go=u $HOME/.cache/templateflow
 
 # FSL environment
 ENV LANG="C.UTF-8" \

@@ -34,6 +34,66 @@ from niworkflows.utils.spaces import SpatialReferences
 
 from fmripost_template.data import load as load_data
 
+#: The entities that identify a BOLD run
+RUN_ENTITIES = (
+    'subject',
+    'session',
+    'task',
+    'acquisition',
+    'ceagent',
+    'reconstruction',
+    'direction',
+    'run',
+)
+
+
+def run_entities(bold_file: str | Path, filters: dict | None = None) -> dict:
+    """Return the entities that identify the run of ``bold_file``.
+
+    Every entity of :data:`RUN_ENTITIES` is returned. Those absent from the file
+    name are ``None``, which PyBIDS queries read as "absent", so that queries for
+    the run's derivatives do not match runs that differ only by having one of them
+    (e.g., ``task-rest_acq-mb`` for ``task-rest``).
+    Other entities of the file name (e.g., ``space`` or ``desc``) are left out,
+    so they do not leak into queries for other kinds of derivatives.
+
+    ``filters`` only supply the subject, when it cannot be parsed from the path:
+    the file name identifies the run.
+
+    Examples
+    --------
+    >>> entities = run_entities(
+    ...     'sub-01/ses-1/func/sub-01_ses-1_task-rest_run-2_space-MNI152NLin6Asym_'
+    ...     'res-2_desc-preproc_bold.nii.gz'
+    ... )
+    >>> {key: value for key, value in entities.items() if value is not None}
+    {'subject': '01', 'session': '1', 'task': 'rest', 'run': 2}
+    >>> [key for key, value in entities.items() if value is None]
+    ['acquisition', 'ceagent', 'reconstruction', 'direction']
+
+    The file name wins over ``filters``:
+
+    >>> entities = run_entities(
+    ...     'sub-01_task-rest_acq-mb_bold.nii.gz',
+    ...     {'subject': '01', 'acquisition': 'other', 'run': 1},
+    ... )
+    >>> {key: value for key, value in entities.items() if value is not None}
+    {'subject': '01', 'task': 'rest', 'acquisition': 'mb'}
+
+    """
+    from bids.layout import parse_file_entities
+
+    parsed = parse_file_entities(str(bold_file))
+    entities = {key: parsed.get(key) for key in RUN_ENTITIES}
+    if entities['subject'] is None:
+        # PyBIDS only parses the subject after a path separator (sub-<label>/...)
+        entities['subject'] = (filters or {}).get('subject')
+
+    if entities['subject'] is None:
+        raise ValueError(f'Cannot determine the subject of {bold_file}')
+
+    return entities
+
 
 def extract_entities(file_list: str | list[str]) -> dict:
     """Return a dictionary of common entities given a list of files.
@@ -149,8 +209,13 @@ def collect_derivatives(
 
         for k, q in spec['derivatives'].items():
             if k.startswith('anat'):
-                # Allow anatomical derivatives at session level or subject level
-                query = {**{'session': [entities.get('session'), None]}, **q}
+                # Allow anatomical derivatives at session level or subject level,
+                # but only from the run's subject
+                query = {
+                    'subject': entities.get('subject'),
+                    'session': [entities.get('session'), None],
+                    **q,
+                }
             else:
                 # Combine entities with query. Query values override file entities.
                 query = {**entities, **q}
@@ -169,8 +234,13 @@ def collect_derivatives(
 
         for k, q in spec['transforms'].items():
             if k.startswith('anat'):
-                # Allow anatomical derivatives at session level or subject level
-                query = {**{'session': [entities.get('session'), None]}, **q}
+                # Allow anatomical derivatives at session level or subject level,
+                # but only from the run's subject
+                query = {
+                    'subject': entities.get('subject'),
+                    'session': [entities.get('session'), None],
+                    **q,
+                }
             else:
                 # Combine entities with query. Query values override file entities.
                 query = {**entities, **q}
@@ -226,7 +296,8 @@ def collect_derivatives(
         for space in spaces.references:
             # Now try to find transform to the requested space
             anat2space_query = {
-                **{'session': [entities.get('session'), None]},
+                'subject': entities.get('subject'),
+                'session': [entities.get('session'), None],
                 **spec['transforms']['anat2mni152nlin6asym'],
             }
             anat2space_query['to'] = space.space

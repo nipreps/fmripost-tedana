@@ -20,8 +20,9 @@
 #
 #     https://www.nipreps.org/community/licensing/
 #
-"""Utilities and mocks for testing and documentation building."""
+"""Utilities and mocks for building the documentation and testing."""
 
+import json
 import os
 import shutil
 from contextlib import contextmanager
@@ -33,9 +34,53 @@ from toml import loads
 from fmripost_template.data import load as load_data
 
 
+def _write_skeleton(root):
+    """Write a minimal fMRIPrep derivatives dataset with one BOLD run of sub-01.
+
+    The BOLD series is a tiny image: building the workflows reads its header only.
+    """
+    import nibabel as nb
+    import numpy as np
+
+    root = Path(root)
+    (root / 'dataset_description.json').write_text(
+        json.dumps(
+            {
+                'Name': 'fMRIPrep skeleton for documentation',
+                'BIDSVersion': '1.10.0',
+                'DatasetType': 'derivative',
+                'GeneratedBy': [{'Name': 'fMRIPrep'}],
+            },
+        ),
+    )
+    func_dir = root / 'sub-01' / 'func'
+    func_dir.mkdir(parents=True)
+    stem = 'sub-01_task-rest_space-MNI152NLin6Asym_res-2_desc-preproc_bold'
+    bold = nb.Nifti1Image(np.zeros((2, 2, 2, 10), dtype=np.int16), np.diag([2, 2, 2, 1]))
+    bold.header.set_xyzt_units('mm', 'sec')
+    bold.header['pixdim'][4] = 2.0
+    bold.to_filename(func_dir / f'{stem}.nii.gz')
+    mask = nb.Nifti1Image(np.ones(bold.shape[:3], dtype=np.uint8), bold.affine)
+    mask.to_filename(func_dir / f'{stem.replace("desc-preproc_bold", "desc-brain_mask")}.nii.gz')
+    (func_dir / f'{stem}.json').write_text(json.dumps({'RepetitionTime': 2.0}))
+    columns = ['trans_x', 'trans_y', 'trans_z', 'rot_x', 'rot_y', 'rot_z']
+    rows = ['\t'.join(['0'] * len(columns))] * bold.shape[3]
+    (func_dir / 'sub-01_task-rest_desc-confounds_timeseries.tsv').write_text(
+        '\n'.join(['\t'.join(columns), *rows]) + '\n',
+    )
+    return root
+
+
 @contextmanager
 def mock_config():
-    """Create a mock config for documentation and testing purposes."""
+    """Configure fMRIPost-template for building workflows without real data.
+
+    The settings come from ``fmripost_template/data/tests/config.toml``.
+    The input dataset is an empty fMRIPrep derivatives skeleton,
+    and the input, output, working and log directories are temporary,
+    so the workflows of :mod:`fmripost_template.workflows.base` can be built anywhere,
+    for instance by the ``.. workflow::`` directives of the documentation.
+    """
     from fmripost_template import config
 
     _old_fs = os.getenv('FREESURFER_HOME')
@@ -49,21 +94,31 @@ def mock_config():
             section = getattr(config, sectionname)
             section.load(configs, init=False)
 
+    temp_dirs = [Path(mkdtemp()) for _ in range(4)]
+    bids_dir, output_dir, work_dir, log_dir = temp_dirs
+    # The skeleton is the only input: drop inputs selected by earlier configurations
+    config.execution.bids_dir = _write_skeleton(bids_dir)
+    config.execution.derivatives = {}
+    config.execution.bids_filters = None
+    config.execution.task_id = None
+    config.execution.output_dir = output_dir
+    config.execution.work_dir = work_dir
+    config.execution.log_dir = log_dir
+
     config.nipype.omp_nthreads = 1
     config.nipype.init()
     config.loggers.init()
 
-    config.execution.work_dir = Path(mkdtemp())
-    # config.execution.fmri_dir = Path(doc.download_example_data(out_dir=mkdtemp()))
-    config.execution.output_dir = Path(mkdtemp())
     config.execution.bids_database_dir = None
     config.execution._layout = None
     config.execution.init()
+    config.init_spaces()
 
-    yield
+    try:
+        yield
+    finally:
+        for temp_dir in temp_dirs:
+            shutil.rmtree(temp_dir, ignore_errors=True)
 
-    shutil.rmtree(config.execution.work_dir)
-    shutil.rmtree(config.execution.output_dir)
-
-    if not _old_fs:
-        del os.environ['FREESURFER_HOME']
+        if not _old_fs:
+            del os.environ['FREESURFER_HOME']

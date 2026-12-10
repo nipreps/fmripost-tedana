@@ -54,7 +54,7 @@ def init_fmripost_template_wf():
             :graph2use: orig
             :simple_form: yes
 
-            from fmripost_template.workflows.tests import mock_config
+            from fmripost_template.tests.tests import mock_config
             from fmripost_template.workflows.base import init_fmripost_template_wf
 
             with mock_config():
@@ -100,7 +100,7 @@ def init_single_subject_wf(subject_id: str):
             :graph2use: orig
             :simple_form: yes
 
-            from fmripost_template.workflows.tests import mock_config
+            from fmripost_template.tests.tests import mock_config
             from fmripost_template.workflows.base import init_single_subject_wf
 
             with mock_config():
@@ -111,13 +111,11 @@ def init_single_subject_wf(subject_id: str):
     subject_id : :obj:`str`
         Subject label for this single-subject workflow.
     """
-    from bids.utils import listify
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
     from niworkflows.interfaces.bids import BIDSInfo
 
     from fmripost_template.interfaces.bids import DerivativesDataSink
     from fmripost_template.interfaces.reportlets import AboutSummary, SubjectSummary
-    from fmripost_template.utils.bids import collect_derivatives
 
     spaces = config.workflow.spaces
 
@@ -147,36 +145,7 @@ It is released under the
 ### References
 
 """
-    entities = config.execution.bids_filters or {}
-    entities['subject'] = subject_id
-
-    if config.execution.derivatives:
-        # Raw dataset + derivatives dataset
-        config.loggers.workflow.info('Raw+derivatives workflow mode enabled')
-        # Just build a list of BOLD files right now
-        subject_data = collect_derivatives(
-            raw_dataset=config.execution.layout,
-            derivatives_dataset=None,
-            entities=entities,
-            fieldmap_id=None,
-            allow_multiple=True,
-            spaces=None,
-        )
-        subject_data['bold'] = listify(subject_data['bold_raw'])
-    else:
-        # Derivatives dataset only
-        config.loggers.workflow.info('Derivatives-only workflow mode enabled')
-        # Just build a list of BOLD files right now
-        subject_data = collect_derivatives(
-            raw_dataset=None,
-            derivatives_dataset=config.execution.layout,
-            entities=entities,
-            fieldmap_id=None,
-            allow_multiple=True,
-            spaces=None,
-        )
-        # Patch standard-space BOLD files into 'bold' key
-        subject_data['bold'] = listify(subject_data['bold_mni152nlin6asym'])
+    subject_data = collect_bold_files(subject_id)
 
     # Make sure we always go through these two checks
     if not subject_data['bold']:
@@ -259,18 +228,84 @@ Functional data postprocessing
     return clean_datasinks(workflow)
 
 
+def bold_filters(subject_id: str) -> dict:
+    """Build the BIDS filters that select a subject's BOLD runs.
+
+    ``--bids-filter-file`` filters are combined with the subject and, when given,
+    ``--task-id``. If both set the task, ``--task-id`` wins, so the command line
+    can narrow a shared filter file without editing it.
+    The filters in the configuration are not modified.
+    """
+    filters = {**(config.execution.bids_filters or {}), 'subject': subject_id}
+    task_id = config.execution.task_id
+    if task_id:
+        if filters.get('task') not in (None, task_id):
+            config.loggers.workflow.warning(
+                f'--task-id {task_id!r} overrides the task filter in --bids-filter-file '
+                f'({filters["task"]!r}).'
+            )
+
+        filters['task'] = task_id
+
+    return filters
+
+
+def collect_bold_files(subject_id: str) -> dict:
+    """Collect the BOLD runs of a subject to postprocess.
+
+    In raw+derivatives mode (``--derivatives``), there is one run per raw BOLD series.
+    In derivatives-only mode, there is one run per preprocessed BOLD series in
+    MNI152NLin6Asym space. Both are restricted by :func:`bold_filters`.
+
+    Returns the collected data, with the list of BOLD runs under the ``'bold'`` key.
+    """
+    from bids.utils import listify
+
+    from fmripost_template.utils.bids import collect_derivatives
+
+    filters = bold_filters(subject_id)
+
+    if config.execution.derivatives:
+        config.loggers.workflow.info('Raw+derivatives workflow mode enabled')
+        subject_data = collect_derivatives(
+            raw_dataset=config.execution.layout,
+            derivatives_dataset=None,
+            entities=filters,
+            fieldmap_id=None,
+            allow_multiple=True,
+            spaces=None,
+        )
+        subject_data['bold'] = listify(subject_data['bold_raw'])
+        return subject_data
+
+    config.loggers.workflow.info('Derivatives-only workflow mode enabled')
+    subject_data = collect_derivatives(
+        raw_dataset=None,
+        derivatives_dataset=config.execution.layout,
+        entities=filters,
+        fieldmap_id=None,
+        allow_multiple=True,
+        spaces=None,
+    )
+    # Patch standard-space BOLD files into 'bold' key
+    subject_data['bold'] = listify(subject_data['bold_mni152nlin6asym'])
+    return subject_data
+
+
 def init_single_run_wf(bold_file):
     """Set up a single-run workflow for fMRIPost-template."""
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
 
-    from fmripost_template.utils.bids import collect_derivatives, extract_entities
+    from fmripost_template.utils.bids import collect_derivatives, run_entities
 
     spaces = config.workflow.spaces
 
     workflow = Workflow(name=_get_wf_name(bold_file, 'single_run'))
     workflow.__desc__ = ''
 
-    entities = extract_entities(bold_file)
+    # Only the entities that identify the run, so neither entities of other runs
+    # nor those of this file (e.g., space-MNI152NLin6Asym) leak into derivative queries
+    entities = run_entities(bold_file)
 
     # Attempt to extract the associated fmap ID
     fmapid = None
