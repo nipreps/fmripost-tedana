@@ -186,7 +186,7 @@ def _build_parser(**kwargs):
 
     parser = ArgumentParser(
         description=(
-            'fMRIPost-tedana: fMRI POSTprocessing template workflow '
+            'fMRIPost-tedana: multi-echo denoising of fMRIPrep derivatives with tedana '
             f'v{config.environment.version}'
         ),
         formatter_class=ArgumentDefaultsHelpFormatter,

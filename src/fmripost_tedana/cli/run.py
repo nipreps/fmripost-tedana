@@ -156,9 +156,7 @@ def _run(*, sentry_sdk, carbon_tracker):
 
     config.loggers.workflow.log(
         15,
-        '\n'.join(
-            ['fMRIPost-tedana config:'] + [f'\t\t{s}' for s in config.dumps().splitlines()]
-        ),
+        '\n'.join(['fMRIPost-tedana config:'] + [f'\t\t{s}' for s in config.dumps().splitlines()]),
     )
     config.loggers.workflow.log(25, 'fMRIPost-tedana started!')
     errno = 1  # Default is error exit unless otherwise set
