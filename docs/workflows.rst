@@ -4,11 +4,8 @@
 Processing pipeline details
 ===========================
 
-*fMRIPost-tedana* adapts its pipeline depending on what data and metadata are
-available and are used as the input.
-For example, slice timing correction will be
-performed only if the ``SliceTiming`` metadata field is found for the input
-dataset.
+*fMRIPost-tedana* denoises multi-echo BOLD data preprocessed with *fMRIPrep*,
+using *tedana*.
 
 A (very) high-level view of the simplest pipeline is presented below:
 
@@ -16,13 +13,8 @@ A (very) high-level view of the simplest pipeline is presented below:
     :graph2use: orig
     :simple_form: yes
 
-<<<<<<< HEAD
     from fmripost_tedana.utils.docs import mock_config
     from fmripost_tedana.workflows.base import init_single_subject_wf
-=======
-    from fmripost_template.utils.docs import mock_config
-    from fmripost_template.workflows.base import init_single_subject_wf
->>>>>>> template/move-tests
 
     with mock_config():
         wf = init_single_subject_wf('01')
@@ -32,34 +24,50 @@ A (very) high-level view of the simplest pipeline is presented below:
 Input Data
 **********
 
-*fMRIPost-tedana* expects minimally preprocessed fMRIPrep derivatives as input.
-The fMRIPrep derivatives should include individual preprocessed echoes in BOLD reference space.
+*fMRIPost-tedana* expects *fMRIPrep* derivatives as input.
+They must include the preprocessed BOLD series of each echo in the native BOLD space,
+which *fMRIPrep* writes when it is run with ``--me-output-echos``,
+along with the brain mask in that space and the confounds of each run.
+The echo times are read from the JSON sidecars of the echoes.
 
-Additionally, users can provide the raw dataset in addition to the fMRIPrep derivatives.
-
-
-***********************
-Slice Timing Correction
-***********************
-
-*fMRIPost-tedana* will apply slice-timing correction to the magnitude data.
+Users can also provide the raw dataset, with the *fMRIPrep* derivatives given with
+``--derivatives``.
 
 
-**********************************
-Resampling to BOLD Reference Space
-**********************************
+*********************
+Non-steady-state data
+*********************
 
-*fMRIPost-tedana* will resample the individual echoes to the BOLD reference space.
+The number of non-steady-state volumes at the beginning of each run is read from
+the ``non_steady_state_outlier*`` columns of *fMRIPrep*'s confounds,
+unless it is set with ``--dummy-scans``.
+*tedana* removes these volumes, so the outputs do not include them.
 
 
 ********************
 Multi-echo Denoising
 ********************
 
-*fMRIPost-tedana* will perform multi-echo independent components analysis (ME-ICA)
-on the resampled echoes.
+.. workflow::
+    :graph2use: orig
+    :simple_form: yes
 
+    from fmripost_tedana.utils.docs import mock_config
+    from fmripost_tedana.workflows.tedana import init_tedana_wf
 
-*******************
-Confound Extraction
-*******************
+    with mock_config():
+        wf = init_tedana_wf(
+            bold_file='sub-01_task-rest_bold.nii.gz',
+            echo_times=[0.015, 0.03, 0.045],
+            skip_vols=0,
+            mem_gb=1,
+        )
+
+*tedana* fits T2* and S0 in each voxel, combines the echoes with a T2*-weighted average,
+decomposes the optimally combined data with a principal component analysis (PCA)
+and an independent component analysis (ICA),
+classifies the ICA components as BOLD-like or noise based on the TE-dependence of
+their signal, and removes the noise components from the optimally combined data.
+The options in the "Options for running tedana" group of the command line
+(see :ref:`Usage`) are passed to *tedana*.
+The ICA uses the master random seed of the run (``--random-seed``).

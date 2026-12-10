@@ -15,10 +15,14 @@ Execution and the BIDS format
 -----------------------------
 
 The *fMRIPost-tedana* workflow takes as principal input the path of the dataset
-that is to be processed.
-The input dataset is required to be in valid :abbr:`BIDS (Brain Imaging Data
-Structure)` format, and it must include at least one T1w structural image and
-(unless disabled with a flag) a BOLD series.
+that is to be processed: *fMRIPrep* derivatives of multi-echo BOLD data,
+or a raw :abbr:`BIDS (Brain Imaging Data Structure)` dataset whose *fMRIPrep*
+derivatives are given with ``--derivatives``.
+
+.. important::
+   *fMRIPost-tedana* denoises the preprocessed echoes of each run in the native BOLD space.
+   Make sure you run *fMRIPrep* with ``--me-output-echos``, so that it writes them.
+
 We highly recommend that you validate your dataset with the free, online
 `BIDS Validator <https://bids-standard.github.io/bids-validator/>`_.
 
@@ -27,7 +31,7 @@ The common parts of the command follow the `BIDS-Apps
 <https://github.com/BIDS-Apps>`_ definition.
 Example: ::
 
-    fmripost_tedana data/bids_root/ out/ participant -w work/
+    fmripost-tedana data/fmriprep/ out/ participant -w work/
 
 Further information about BIDS and BIDS-Apps can be found at the
 `NiPreps portal <https://www.nipreps.org/apps/framework/>`__.
