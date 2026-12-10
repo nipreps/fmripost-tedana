@@ -25,7 +25,7 @@
 import json
 
 from fmripost_template import config
-from fmripost_template.tests.tests import mock_config
+from fmripost_template.utils.docs import mock_config
 from fmripost_template.workflows.base import (
     collect_bold_files,
     init_fmripost_template_wf,

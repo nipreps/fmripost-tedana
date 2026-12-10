@@ -36,12 +36,12 @@ from fmripost_template.cli import run
 from fmripost_template.cli.parser import parse_args
 from fmripost_template.cli.workflow import build_boilerplate, build_workflow
 from fmripost_template.reports.core import generate_reports
-from fmripost_template.tests.utils import (
+from fmripost_template.utils.bids import write_derivative_description
+from tests.utils import (
     check_generated_files,
     download_test_data,
     get_test_data_path,
 )
-from fmripost_template.utils.bids import write_derivative_description
 
 
 @pytest.mark.integration

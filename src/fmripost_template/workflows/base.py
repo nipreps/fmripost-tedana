@@ -54,7 +54,7 @@ def init_fmripost_template_wf():
             :graph2use: orig
             :simple_form: yes
 
-            from fmripost_template.tests.tests import mock_config
+            from fmripost_template.utils.docs import mock_config
             from fmripost_template.workflows.base import init_fmripost_template_wf
 
             with mock_config():
@@ -100,7 +100,7 @@ def init_single_subject_wf(subject_id: str):
             :graph2use: orig
             :simple_form: yes
 
-            from fmripost_template.tests.tests import mock_config
+            from fmripost_template.utils.docs import mock_config
             from fmripost_template.workflows.base import init_single_subject_wf
 
             with mock_config():

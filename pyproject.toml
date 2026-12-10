@@ -82,7 +82,6 @@ exclude = [".git_archival.txt"]  # No longer needed in sdist
 [tool.hatch.build.targets.wheel]
 packages = ["src/fmripost_template"]
 exclude = [
-  "src/fmripost_template/tests/data",  # Large test data directory
   "tests/data", # Large test data directory
 ]
 

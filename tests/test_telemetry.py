@@ -319,7 +319,7 @@ def _final_breadcrumb(fake_migas):
 
 def test_main_tracking_branch(monkeypatch, tmp_path, fake_telemetry):
     """main() sets up Sentry and migas when tracking is on, without sending real telemetry."""
-    from fmripost_template.tests.tests import mock_config
+    from fmripost_template.utils.docs import mock_config
 
     fake_sentry, fake_migas = fake_telemetry
     with (
@@ -352,7 +352,7 @@ def test_main_tracking_branch(monkeypatch, tmp_path, fake_telemetry):
 
 def test_main_reports_successful_run(monkeypatch, tmp_path, fake_telemetry):
     """A run that finishes without errors is reported to migas as successful."""
-    from fmripost_template.tests.tests import mock_config
+    from fmripost_template.utils.docs import mock_config
 
     _, fake_migas = fake_telemetry
     _stub_outputs(monkeypatch)
@@ -374,7 +374,7 @@ def test_main_reports_successful_run(monkeypatch, tmp_path, fake_telemetry):
 
 def test_main_reports_failed_run(monkeypatch, tmp_path, fake_telemetry):
     """A run whose workflow fails to execute is reported to migas as failed, not successful."""
-    from fmripost_template.tests.tests import mock_config
+    from fmripost_template.utils.docs import mock_config
 
     _, fake_migas = fake_telemetry
     _stub_outputs(monkeypatch)
@@ -400,7 +400,7 @@ def test_main_reports_failed_run(monkeypatch, tmp_path, fake_telemetry):
 
 def test_main_reports_uncaught_exception(monkeypatch, tmp_path, fake_telemetry):
     """An exception that escapes the run is reported to migas and still propagates."""
-    from fmripost_template.tests.tests import mock_config
+    from fmripost_template.utils.docs import mock_config
 
     def _raising_build_workflow(config_file, retval):
         raise OSError('No space left on device')

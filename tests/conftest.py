@@ -23,9 +23,9 @@
 """Fixtures for the CircleCI tests."""
 
 import base64
-import importlib.resources
 import os
 import re
+from pathlib import Path
 
 import pytest
 
@@ -34,9 +34,7 @@ import pytest
 @pytest.fixture(scope='session')
 def data_dir():
     """Grab data directory."""
-    test_data = importlib.resources.files('fmripost_template.tests') / 'data'
-    with importlib.resources.as_file(test_data) as data:
-        yield data
+    return Path(__file__).resolve().parent / 'data'
 
 
 @pytest.fixture(scope='session', autouse=True)
@@ -56,7 +54,7 @@ def _fslicense(tmp_path_factory):
 
 @pytest.fixture(scope='session')
 def base_config():
-    from fmripost_template.tests.tests import mock_config
+    from fmripost_template.utils.docs import mock_config
 
     return mock_config
 
