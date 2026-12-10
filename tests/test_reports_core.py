@@ -130,18 +130,27 @@ def test_generate_reports_keeps_subject_label(tmp_path, monkeypatch):
 
 
 def test_report_specs_show_tedana_reportlets():
-    """Subject and functional reports show tedana's reportlets and the About section."""
+    """Subject and functional reports show tedana's reportlets.
+
+    The About summary is written once per subject, so it is in the subject reports
+    (aggregated or anatomical), not in the per-session functional reports.
+    """
     import yaml
 
     from fmripost_tedana.data import load as load_data
 
-    for spec_name in ('reports-spec.yml', 'reports-spec-func.yml'):
+    def _descs(spec_name):
         spec = yaml.safe_load(load_data(spec_name).read_text())
-        reportlets = [
-            reportlet.get('bids', {})
+        return {
+            (reportlet['bids'].get('desc'), reportlet['bids'].get('suffix'))
             for section in spec['sections']
             for reportlet in section['reportlets']
-        ]
-        descs = {(bids.get('desc'), bids.get('suffix')) for bids in reportlets}
-        for desc in ('tedana', 'carpetOptcom', 'carpetDenoised', 'about'):
-            assert (desc, 'bold') in descs, (spec_name, desc)
+            if 'bids' in reportlet
+        }
+
+    for spec_name in ('reports-spec.yml', 'reports-spec-func.yml'):
+        for desc in ('tedana', 'carpetOptcom', 'carpetDenoised'):
+            assert (desc, 'bold') in _descs(spec_name), (spec_name, desc)
+
+    for spec_name in ('reports-spec.yml', 'reports-spec-anat.yml'):
+        assert ('about', 'bold') in _descs(spec_name), spec_name
