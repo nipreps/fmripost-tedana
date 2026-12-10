@@ -590,6 +590,24 @@ class workflow(_Config):
     acquisition time. 0 indicates the start, 0.5 the midpoint, and 1 the end
     of acquisition. The alias `start` corresponds to 0, and `middle` to 0.5.
     The default value is 0.5."""
+    fittype = 'loglin'
+    """T2*/S0 fitting method of tedana (``loglin`` or ``curvefit``)."""
+    combmode = 't2s'
+    """Combination scheme of tedana for the echoes."""
+    tedpca = 'aic'
+    """Component selection method for tedana's PCA, a fraction of variance, or a number."""
+    tree = 'tedana_orig'
+    """Decision tree tedana uses to classify components (a packaged tree or a JSON file)."""
+    maxit = 500
+    """Maximum number of iterations of tedana's ICA."""
+    maxrestart = 10
+    """Maximum number of attempts of tedana's ICA."""
+    tedort = False
+    """Orthogonalize rejected components w.r.t. accepted components before denoising."""
+    gscontrol = None
+    """Additional denoising of spatially diffuse noise by tedana (``mir`` and/or ``gsr``)."""
+    png_cmap = 'coolwarm'
+    """Colormap for the figures of tedana's report."""
 
 
 class loggers:

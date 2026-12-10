@@ -92,6 +92,35 @@ def _build_parser(**kwargs):
 
         return value
 
+    def _tedpca(value, parser):
+        """Check the value of ``--tedpca``, as tedana's own command line does.
+
+        It is a component selection method, a fraction of the variance to keep
+        (between 0 and 1), or a number of components (an integer above 1).
+        """
+        methods = ('mdl', 'kic', 'aic', 'kundu', 'kundu-stabilize')
+        if value in methods:
+            return value
+
+        try:
+            number = float(value)
+        except ValueError:
+            raise parser.error(
+                f'--tedpca must be one of {", ".join(methods)}, a fraction between 0 and 1, '
+                f'or an integer greater than 1. Received {value}.'
+            ) from None
+
+        if 0 < number < 1:
+            return number
+
+        if number > 1 and number.is_integer():
+            return int(number)
+
+        raise parser.error(
+            '--tedpca must be a fraction between 0 and 1 or an integer greater than 1. '
+            f'Received {value}.'
+        )
+
     def _to_gb(value):
         scale = {'G': 1, 'T': 10**3, 'M': 1e-3, 'K': 1e-6, 'B': 1e-9}
         digits = ''.join([c for c in value if c.isdigit()])
@@ -168,6 +197,7 @@ def _build_parser(**kwargs):
     PositiveInt = partial(_min_one, parser=parser)
     NonNegativeInt = partial(_non_negative_int, parser=parser)
     BIDSFilter = partial(_bids_filter, parser=parser)
+    TedPCA = partial(_tedpca, parser=parser)
 
     # Arguments as specified by BIDS-Apps
     # required, positional arguments
@@ -389,6 +419,98 @@ def _build_parser(**kwargs):
             "Maximum number of sessions aggregated in one subject's visual report. "
             'If exceeded, visual reports are split by session.'
         ),
+    )
+
+    g_tedana = parser.add_argument_group('Options for running tedana')
+    g_tedana.add_argument(
+        '--fittype',
+        action='store',
+        choices=['loglin', 'curvefit'],
+        default='loglin',
+        help=(
+            'Desired T2*/S0 fitting method. '
+            '"loglin" means that a linear model is fit to the log of the data. '
+            '"curvefit" means that a more computationally demanding monoexponential model '
+            'is fit to the raw data.'
+        ),
+    )
+    g_tedana.add_argument(
+        '--combmode',
+        action='store',
+        choices=['t2s'],
+        default='t2s',
+        help='Combination scheme for TEs: t2s (Posse 1999)',
+    )
+    g_tedana.add_argument(
+        '--tedpca',
+        action='store',
+        type=TedPCA,
+        default='aic',
+        help=(
+            'Method with which to select components in TEDPCA. '
+            'PCA decomposition with the mdl, kic and aic options '
+            'is based on a Moving Average (stationary Gaussian) process '
+            'and are ordered from most to least aggressive. '
+            '"kundu" or "kundu-stabilize" are selection methods that were distributed with MEICA. '
+            'Users may also provide a float from 0 to 1, '
+            'in which case components will be selected based on the '
+            'cumulative variance explained, or an integer greater than 1, '
+            'in which case the specified number of components will be selected.'
+        ),
+    )
+    g_tedana.add_argument(
+        '--tree',
+        action='store',
+        default='tedana_orig',
+        help=(
+            'Decision tree to use. You may use a packaged tree '
+            '(tedana_orig, meica, minimal) or supply a JSON file '
+            'which matches the decision tree file specification.'
+        ),
+    )
+    g_tedana.add_argument(
+        '--maxit',
+        action='store',
+        metavar='INT',
+        type=PositiveInt,
+        default=500,
+        help='Maximum number of iterations for ICA.',
+    )
+    g_tedana.add_argument(
+        '--maxrestart',
+        action='store',
+        metavar='INT',
+        type=PositiveInt,
+        default=10,
+        help=(
+            'Maximum number of attempts for ICA. If ICA fails to converge, '
+            'the fixed seed will be updated and ICA will be run again. '
+            'If convergence is achieved before maxrestart attempts, ICA will finish early.'
+        ),
+    )
+    g_tedana.add_argument(
+        '--tedort',
+        action='store_true',
+        default=False,
+        help='Orthogonalize rejected components w.r.t. accepted components prior to denoising.',
+    )
+    g_tedana.add_argument(
+        '--gscontrol',
+        action='store',
+        nargs='+',
+        choices=['mir', 'gsr'],
+        default=None,
+        help=(
+            'Perform additional denoising to remove spatially diffuse noise. '
+            'This argument can be a single value or a space delimited list.'
+        ),
+    )
+    g_tedana.add_argument(
+        '--png-cmap',
+        action='store',
+        type=str,
+        default='coolwarm',
+        help="Colormap for the figures of tedana's report",
     )
 
     g_carbon = parser.add_argument_group('Options for carbon usage tracking')

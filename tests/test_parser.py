@@ -68,6 +68,62 @@ def test_dummy_scans_invalid(tmp_path, value):
         _parse(tmp_path, '--dummy-scans', value)
 
 
+def test_tedana_defaults(tmp_path):
+    """The tedana options default to the values the config uses."""
+    from fmripost_tedana import config
+
+    opts = _parse(tmp_path)
+    for name in (
+        'fittype',
+        'combmode',
+        'tedpca',
+        'tree',
+        'maxit',
+        'maxrestart',
+        'tedort',
+        'gscontrol',
+        'png_cmap',
+    ):
+        assert getattr(opts, name) == getattr(config.workflow, name), name
+
+
+def test_tedana_options(tmp_path):
+    opts = _parse(
+        tmp_path,
+        '--fittype',
+        'curvefit',
+        '--tree',
+        'meica',
+        '--maxit',
+        '100',
+        '--tedort',
+        '--gscontrol',
+        'mir',
+        'gsr',
+    )
+    assert opts.fittype == 'curvefit'
+    assert opts.tree == 'meica'
+    assert opts.maxit == 100
+    assert opts.tedort is True
+    assert opts.gscontrol == ['mir', 'gsr']
+
+
+@pytest.mark.parametrize(
+    ('value', 'expected'),
+    [('aic', 'aic'), ('kundu-stabilize', 'kundu-stabilize'), ('0.95', 0.95), ('20', 20)],
+)
+def test_tedpca(tmp_path, value, expected):
+    tedpca = _parse(tmp_path, '--tedpca', value).tedpca
+    assert tedpca == expected
+    assert type(tedpca) is type(expected)
+
+
+@pytest.mark.parametrize('value', ['bic', '0', '1', '1.5', '-3'])
+def test_tedpca_invalid(tmp_path, value):
+    with pytest.raises(SystemExit):
+        _parse(tmp_path, '--tedpca', value)
+
+
 @pytest.mark.parametrize(
     'content',
     [
