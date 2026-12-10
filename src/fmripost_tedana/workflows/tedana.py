@@ -147,6 +147,10 @@ regressed out of the optimally combined data.
     )
     outputnode = pe.Node(niu.IdentityInterface(fields=['denoised']), name='outputnode')
 
+    # By default, --omp-nthreads may exceed --nthreads (e.g., with --nthreads 1),
+    # but the node cannot get more processors than the plugin has
+    omp_nthreads = config.nipype.omp_nthreads
+    n_threads = min(omp_nthreads, config.nipype.nprocs or omp_nthreads)
     tedana = pe.Node(
         Tedana(
             echo_times=echo_times,
@@ -161,11 +165,11 @@ regressed out of the optimally combined data.
             tedort=config.workflow.tedort,
             gscontrol=config.workflow.gscontrol,
             png_cmap=config.workflow.png_cmap,
-            n_threads=config.nipype.omp_nthreads,
+            n_threads=n_threads,
         ),
         name='tedana',
         mem_gb=mem_gb,
-        n_procs=config.nipype.omp_nthreads,
+        n_procs=n_threads,
     )
     workflow.connect([
         (inputnode, tedana, [

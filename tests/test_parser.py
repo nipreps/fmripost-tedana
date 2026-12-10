@@ -110,7 +110,14 @@ def test_tedana_options(tmp_path):
 
 @pytest.mark.parametrize(
     ('value', 'expected'),
-    [('aic', 'aic'), ('kundu-stabilize', 'kundu-stabilize'), ('0.95', 0.95), ('20', 20)],
+    [
+        ('aic', 'aic'),
+        ('kundu-stabilize', 'kundu-stabilize'),
+        ('0.95', 0.95),
+        ('20', 20),
+        # As in tedana, 1 means all of the variance, not one component
+        ('1', 1.0),
+    ],
 )
 def test_tedpca(tmp_path, value, expected):
     tedpca = _parse(tmp_path, '--tedpca', value).tedpca
@@ -118,10 +125,47 @@ def test_tedpca(tmp_path, value, expected):
     assert type(tedpca) is type(expected)
 
 
-@pytest.mark.parametrize('value', ['bic', '0', '1', '1.5', '-3'])
+@pytest.mark.parametrize('value', ['bic', '0', '1.0', '1.5', '20.0', '-3'])
 def test_tedpca_invalid(tmp_path, value):
     with pytest.raises(SystemExit):
         _parse(tmp_path, '--tedpca', value)
+
+
+def test_maxrestart_zero(tmp_path):
+    """tedana may run the ICA once, without restarting it."""
+    assert _parse(tmp_path, '--maxrestart', '0').maxrestart == 0
+
+
+@pytest.mark.parametrize(
+    ('tedpca', 'gscontrol'),
+    [(0.95, ['mir', 'gsr']), (20, None), ('kundu', ['gsr'])],
+)
+def test_tedana_config_round_trip(tmp_path, tedpca, gscontrol):
+    """The tedana settings survive writing and reading the config file."""
+    from fmripost_tedana import config
+
+    saved = {name: getattr(config.workflow, name) for name in ('tedpca', 'gscontrol', 'tree')}
+    try:
+        config.workflow.tedpca = tedpca
+        config.workflow.gscontrol = gscontrol
+        config.workflow.tree = 'meica'
+        config_file = tmp_path / 'config.toml'
+        config.to_filename(config_file)
+
+        # Start from the defaults, as the process that reads the file does.
+        # TOML has no null, so a None setting is left out of the file and keeps its default.
+        config.workflow.tedpca = 'aic'
+        config.workflow.gscontrol = None
+        config.workflow.tree = 'tedana_orig'
+        config.load(config_file, init=False)
+
+        assert config.workflow.tedpca == tedpca
+        assert type(config.workflow.tedpca) is type(tedpca)
+        assert config.workflow.gscontrol == gscontrol
+        assert config.workflow.tree == 'meica'
+    finally:
+        for name, value in saved.items():
+            setattr(config.workflow, name, value)
 
 
 @pytest.mark.parametrize(

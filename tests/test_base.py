@@ -126,3 +126,26 @@ def test_init_single_run_wf_single_echo():
         bold_file = collect_bold_files('01')['bold'][0]
         with pytest.raises(ValueError, match='--me-output-echos'):
             init_single_run_wf(bold_file)
+
+
+def test_collect_bold_files_raw_skips_single_echo(tmp_path):
+    """In raw+derivatives mode, only multi-echo runs are denoised."""
+    raw_dir = tmp_path / 'raw'
+    func_dir = raw_dir / 'sub-01' / 'func'
+    func_dir.mkdir(parents=True)
+    (raw_dir / 'dataset_description.json').write_text(
+        json.dumps({'Name': 'raw', 'BIDSVersion': '1.10.0'}),
+    )
+    for echo in (1, 2):
+        (func_dir / f'sub-01_task-rest_echo-{echo}_bold.nii.gz').touch()
+
+    (func_dir / 'sub-01_task-other_bold.nii.gz').touch()
+
+    with mock_config():
+        config.execution.derivatives = {'fmriprep': config.execution.bids_dir}
+        config.execution.bids_dir = raw_dir
+        _reset_layout()
+
+        assert collect_bold_files('01')['bold'] == [
+            str(func_dir / 'sub-01_task-rest_echo-1_bold.nii.gz'),
+        ]

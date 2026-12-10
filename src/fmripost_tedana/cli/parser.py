@@ -96,30 +96,37 @@ def _build_parser(**kwargs):
         """Check the value of ``--tedpca``, as tedana's own command line does.
 
         It is a component selection method, a fraction of the variance to keep
-        (between 0 and 1), or a number of components (an integer above 1).
+        (between 0 and 1), or a positive number of components.
+        As in tedana, 1 means all of the variance (1.0), not one component.
         """
         methods = ('mdl', 'kic', 'aic', 'kundu', 'kundu-stabilize')
         if value in methods:
             return value
 
         try:
+            number = int(value)
+        except ValueError:
+            pass
+        else:
+            if number < 1:
+                raise parser.error(f'An integer --tedpca must be positive. Received {value}.')
+
+            return 1.0 if number == 1 else number
+
+        try:
             number = float(value)
         except ValueError:
             raise parser.error(
                 f'--tedpca must be one of {", ".join(methods)}, a fraction between 0 and 1, '
-                f'or an integer greater than 1. Received {value}.'
+                f'or a positive integer. Received {value}.'
             ) from None
 
-        if 0 < number < 1:
-            return number
+        if not 0 < number < 1:
+            raise parser.error(
+                f'A floating-point --tedpca must be between 0 and 1. Received {value}.'
+            )
 
-        if number > 1 and number.is_integer():
-            return int(number)
-
-        raise parser.error(
-            '--tedpca must be a fraction between 0 and 1 or an integer greater than 1. '
-            f'Received {value}.'
-        )
+        return number
 
     def _to_gb(value):
         scale = {'G': 1, 'T': 10**3, 'M': 1e-3, 'K': 1e-6, 'B': 1e-9}
@@ -480,7 +487,7 @@ def _build_parser(**kwargs):
         '--maxrestart',
         action='store',
         metavar='INT',
-        type=PositiveInt,
+        type=NonNegativeInt,
         default=10,
         help=(
             'Maximum number of attempts for ICA. If ICA fails to converge, '

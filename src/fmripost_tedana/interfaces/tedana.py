@@ -125,7 +125,7 @@ class Tedana(SimpleInterface):
     output_spec = _TedanaOutputSpec
 
     def _run_interface(self, runtime):
-        from tedana.workflows import tedana_workflow
+        from threadpoolctl import threadpool_limits
 
         if len(self.inputs.in_files) != len(self.inputs.echo_times):
             raise ValueError(
@@ -134,6 +134,31 @@ class Tedana(SimpleInterface):
             )
 
         out_dir = os.path.join(runtime.cwd, 'tedana')
+        # tedana's command line limits the threads of NumPy's libraries around the workflow,
+        # but tedana_workflow itself does not
+        with threadpool_limits(limits=self.inputs.n_threads, user_api=None):
+            self._run_tedana(out_dir)
+
+        registry = json.loads(
+            Path(out_dir, 'desc-tedana_registry.json').read_text(encoding='utf-8'),
+        )
+        self._results['out_dir'] = out_dir
+        for name, description in TEDANA_OUTPUTS.items():
+            if description not in registry:
+                raise RuntimeError(f'tedana did not write its {description} ({name}).')
+
+            self._results[name] = os.path.join(out_dir, registry[description])
+
+        self._results['report'] = os.path.join(out_dir, 'tedana_report.html')
+        for name in ('carpet_optcom', 'carpet_denoised'):
+            self._results[name] = os.path.join(out_dir, 'figures', f'{name}.svg')
+
+        return runtime
+
+    def _run_tedana(self, out_dir):
+        """Run tedana's workflow, writing its outputs in ``out_dir``."""
+        from tedana.workflows import tedana_workflow
+
         tedana_workflow(
             data=list(self.inputs.in_files),
             tes=list(self.inputs.echo_times),
@@ -155,22 +180,6 @@ class Tedana(SimpleInterface):
             n_threads=self.inputs.n_threads,
             overwrite=True,
         )
-
-        registry = json.loads(
-            Path(out_dir, 'desc-tedana_registry.json').read_text(encoding='utf-8'),
-        )
-        self._results['out_dir'] = out_dir
-        for name, description in TEDANA_OUTPUTS.items():
-            if description not in registry:
-                raise RuntimeError(f'tedana did not write its {description} ({name}).')
-
-            self._results[name] = os.path.join(out_dir, registry[description])
-
-        self._results['report'] = os.path.join(out_dir, 'tedana_report.html')
-        for name in ('carpet_optcom', 'carpet_denoised'):
-            self._results[name] = os.path.join(out_dir, 'figures', f'{name}.svg')
-
-        return runtime
 
 
 TEDANA_SUMMARY_TEMPLATE = """\

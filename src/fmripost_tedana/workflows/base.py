@@ -264,6 +264,7 @@ def collect_bold_files(subject_id: str) -> dict:
 
     Returns the collected data, with the list of BOLD runs under the ``'bold'`` key.
     """
+    from bids.layout import parse_file_entities
     from bids.utils import listify
 
     from fmripost_tedana.utils.bids import collect_derivatives, collect_echoes, first_echoes
@@ -280,7 +281,16 @@ def collect_bold_files(subject_id: str) -> dict:
             allow_multiple=True,
             spaces=None,
         )
-        subject_data['bold'] = first_echoes(listify(subject_data['bold_raw']))
+        bold_runs = first_echoes(listify(subject_data['bold_raw']))
+        # tedana only denoises multi-echo runs
+        single_echo = [f for f in bold_runs if 'echo' not in parse_file_entities(str(f))]
+        if single_echo:
+            config.loggers.workflow.warning(
+                'Skipping single-echo BOLD runs: '
+                f'{", ".join(os.path.basename(f) for f in single_echo)}'
+            )
+
+        subject_data['bold'] = [f for f in bold_runs if f not in single_echo]
         return subject_data
 
     config.loggers.workflow.info('Derivatives-only workflow mode enabled')
@@ -365,9 +375,10 @@ def init_single_run_wf(bold_file):
         )
 
     # The echoes come from the first derivatives dataset that has them
+    echo_files = []
     for derivatives_dataset in derivatives_datasets:
         echo_files = collect_echoes(derivatives_dataset, entities)
-        if echo_files:
+        if len(echo_files) > 1:
             break
 
     if len(echo_files) < 2:
@@ -376,6 +387,19 @@ def init_single_run_wf(bold_file):
             f'were found for {os.path.basename(name_source)}. '
             'Run fMRIPrep with --me-output-echos to write them.'
         )
+
+    if len(derivatives_datasets) > 1:
+        # The mask and confounds must come from the same preprocessing as the echoes
+        echo_cache = collect_derivatives(
+            raw_dataset=None,
+            derivatives_dataset=derivatives_dataset,
+            entities=entities,
+            fieldmap_id=None,
+            allow_multiple=False,
+            spaces=None,
+        )
+        for key in ('bold_mask_native', 'bold_confounds'):
+            functional_cache[key] = echo_cache[key]
 
     functional_cache['bold_echos'] = echo_files
     if not functional_cache['bold_mask_native']:
