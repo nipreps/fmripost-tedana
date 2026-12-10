@@ -25,10 +25,12 @@
 from __future__ import annotations
 
 import json
+import re
 from collections import defaultdict
+from collections.abc import Iterable
 from pathlib import Path
 
-from bids.layout import BIDSLayout, Config
+from bids.layout import BIDSLayout, Config, parse_file_entities
 from bids.utils import listify
 from niworkflows.utils.spaces import SpatialReferences
 
@@ -45,6 +47,48 @@ RUN_ENTITIES = (
     'direction',
     'run',
 )
+
+
+def drop_echo(bold_file: str | Path) -> str:
+    """Return ``bold_file`` without its ``echo`` entity.
+
+    fMRIPrep combines the echoes of a multi-echo run into one series, whose
+    derivatives carry no ``echo`` entity. This name stands for the combined run.
+
+    Examples
+    --------
+    >>> drop_echo('sub-01/func/sub-01_task-rest_echo-2_part-mag_bold.nii.gz')
+    'sub-01/func/sub-01_task-rest_part-mag_bold.nii.gz'
+    >>> drop_echo('sub-01/func/sub-01_task-rest_bold.nii.gz')
+    'sub-01/func/sub-01_task-rest_bold.nii.gz'
+    """
+    path = Path(bold_file)
+    return str(path.with_name(re.sub(r'_echo-[a-zA-Z0-9]+(?=_)', '', path.name)))
+
+
+def first_echoes(bold_files: Iterable[str]) -> list[str]:
+    """Keep one raw BOLD file per run: the first echo of each multi-echo run.
+
+    fMRIPrep processes the echoes of a run together, and takes the first echo
+    for its BOLD reference and non-steady-state detection.
+
+    Examples
+    --------
+    >>> first_echoes([
+    ...     'sub-01_task-me_echo-2_bold.nii.gz',
+    ...     'sub-01_task-me_echo-1_bold.nii.gz',
+    ...     'sub-01_task-rest_bold.nii.gz',
+    ... ])
+    ['sub-01_task-me_echo-1_bold.nii.gz', 'sub-01_task-rest_bold.nii.gz']
+    """
+    first: dict[str, tuple[int, str]] = {}
+    for bold_file in bold_files:
+        run = drop_echo(bold_file)
+        echo = int(parse_file_entities(str(bold_file)).get('echo') or 0)
+        if run not in first or echo < first[run][0]:
+            first[run] = (echo, bold_file)
+
+    return [bold_file for _, bold_file in first.values()]
 
 
 def run_entities(bold_file: str | Path, filters: dict | None = None) -> dict:
@@ -161,7 +205,8 @@ def collect_derivatives(
     entities : dict
         Dictionary of entities to use for filtering.
     fieldmap_id : str | None
-        Fieldmap ID to use for filtering.
+        Fieldmap ID to use for filtering. If None, the run's transform to any
+        field map is collected (fMRIPrep writes at most one per run).
     spec : dict | None
         Specification dictionary.
     patterns : list[str] | None
@@ -256,10 +301,16 @@ def collect_derivatives(
                 # Combine entities with query. Query values override file entities.
                 query = {**entities, **q}
 
-            if k == 'boldref2fmap':
+            if k == 'boldref2fmap' and fieldmap_id is not None:
                 query['to'] = fieldmap_id
 
             item = layout.get(return_type='filename', **query)
+            if k == 'boldref2fmap' and fieldmap_id is None:
+                # Without the field map's ID, the query also matches coregistration
+                # transforms that have no desc entity (e.g., from-boldref_to-T1w)
+                anat_targets = listify(spec['transforms']['boldref2anat']['to'])
+                item = [f for f in item if parse_file_entities(f).get('to') not in anat_targets]
+
             if not item:
                 derivs_cache[k] = None
             elif not allow_multiple and len(item) > 1 and k.startswith('anat'):
@@ -272,10 +323,12 @@ def collect_derivatives(
                 derivs_cache[k] = item[0] if len(item) == 1 else item
 
     # Search for requested output spaces
-    if spaces is not None:
-        # Put the output-space files/transforms in lists so they can be parallelized with
-        # template_iterator_wf.
-        spaces_found, bold_outputspaces, bold_mask_outputspaces = [], [], []
+    if spaces is not None and derivatives_dataset is not None:
+        # Put the output-space files/transforms in lists, one item per requested space
+        # (None where not found), so they can be parallelized with template_iterator_wf.
+        # A space is available if this or another derivatives dataset has the BOLD data
+        # and mask in it, or a transform to it (see check_output_spaces).
+        bold_outputspaces, bold_mask_outputspaces, anat2outputspaces_xfm = [], [], []
         for space in spaces.references:
             # First try to find processed BOLD+mask files in the requested space
             bold_query = {**entities, **spec['derivatives']['bold_mni152nlin6asym']}
@@ -290,45 +343,23 @@ def collect_derivatives(
             mask_item = layout.get(return_type='filename', **mask_query)
             bold_mask_outputspaces.append(mask_item[0] if mask_item else None)
 
-            spaces_found.append(bool(bold_item) and bool(mask_item))
+            # Without the BOLD data and mask in this space, look for a transform to it,
+            # with which the BOLD data could be resampled
+            xfm_item = None
+            if not (bold_item and mask_item):
+                anat2space_query = {
+                    'subject': entities.get('subject'),
+                    'session': [entities.get('session'), None],
+                    **spec['transforms']['anat2mni152nlin6asym'],
+                }
+                anat2space_query['to'] = space.space
+                xfm_item = layout.get(return_type='filename', **anat2space_query)
 
-        if all(spaces_found):
-            derivs_cache['bold_outputspaces'] = bold_outputspaces
-            derivs_cache['bold_mask_outputspaces'] = bold_mask_outputspaces
-        else:
-            # The requested spaces were not found, try to find transforms
-            print(
-                'Not all requested output spaces were found. '
-                'We will try to find transforms to these spaces and apply them to the BOLD data.',
-                flush=True,
-            )
+            anat2outputspaces_xfm.append(xfm_item[0] if xfm_item else None)
 
-        spaces_found, anat2outputspaces_xfm = [], []
-        for space in spaces.references:
-            # Now try to find transform to the requested space
-            anat2space_query = {
-                'subject': entities.get('subject'),
-                'session': [entities.get('session'), None],
-                **spec['transforms']['anat2mni152nlin6asym'],
-            }
-            anat2space_query['to'] = space.space
-            item = layout.get(return_type='filename', **anat2space_query)
-            anat2outputspaces_xfm.append(item[0] if item else None)
-            spaces_found.append(bool(item))
-
-        if all(spaces_found):
-            derivs_cache['anat2outputspaces_xfm'] = anat2outputspaces_xfm
-        else:
-            missing_spaces = ', '.join(
-                [
-                    s.space
-                    for s, found in zip(spaces.references, spaces_found, strict=False)
-                    if not found
-                ]
-            )
-            raise ValueError(
-                f'Transforms to the following requested spaces not found: {missing_spaces}.'
-            )
+        derivs_cache['bold_outputspaces'] = bold_outputspaces
+        derivs_cache['bold_mask_outputspaces'] = bold_mask_outputspaces
+        derivs_cache['anat2outputspaces_xfm'] = anat2outputspaces_xfm
 
     # Search for raw BOLD data
     if not derivs_cache and raw_dataset is not None:
@@ -343,12 +374,78 @@ def collect_derivatives(
             item = raw_layout.get(return_type='filename', **query)
             if not item:
                 derivs_cache[k] = None
-            elif not allow_multiple and len(item) > 1:
+            elif not allow_multiple and len({drop_echo(f) for f in item}) > 1:
+                # The echoes of one multi-echo run are collected together
                 raise ValueError(f'Multiple files found for {k}: {item}')
             else:
                 derivs_cache[k] = item[0] if len(item) == 1 else item
 
     return derivs_cache
+
+
+def check_output_spaces(derivs_cache: dict, spaces: SpatialReferences) -> None:
+    """Check that the BOLD data, or transforms to resample it, exist in each output space.
+
+    Parameters
+    ----------
+    derivs_cache : dict
+        Derivatives collected for one run by :func:`collect_derivatives`,
+        merged across derivatives datasets.
+    spaces : SpatialReferences
+        Requested output spaces.
+
+    Raises
+    ------
+    ValueError
+        If some requested space has neither the BOLD data and mask
+        nor an anatomical transform to it.
+
+    Examples
+    --------
+    >>> from niworkflows.utils.spaces import Reference, SpatialReferences
+    >>> spaces = SpatialReferences(
+    ...     [Reference('MNI152NLin6Asym', {'res': '2'}), Reference('MNI152NLin2009cAsym')],
+    ... )
+    >>> check_output_spaces(
+    ...     {
+    ...         'bold_outputspaces': ['bold.nii.gz', None],
+    ...         'bold_mask_outputspaces': ['mask.nii.gz', None],
+    ...         'anat2outputspaces_xfm': [None, 'xfm.h5'],
+    ...     },
+    ...     spaces,
+    ... )
+    >>> check_output_spaces(
+    ...     {
+    ...         'bold_outputspaces': ['bold.nii.gz', None],
+    ...         'bold_mask_outputspaces': ['mask.nii.gz', None],
+    ...         'anat2outputspaces_xfm': [None, None],
+    ...     },
+    ...     spaces,
+    ... )
+    Traceback (most recent call last):
+    ...
+    ValueError: Neither BOLD data nor transforms were found for output spaces: MNI152NLin2009cAsym.
+    """
+    n_spaces = len(spaces.references)
+    bold = derivs_cache.get('bold_outputspaces') or [None] * n_spaces
+    masks = derivs_cache.get('bold_mask_outputspaces') or [None] * n_spaces
+    xfms = derivs_cache.get('anat2outputspaces_xfm') or [None] * n_spaces
+
+    missing = [
+        str(ref)
+        for ref, bold_file, mask_file, xfm in zip(
+            spaces.references,
+            bold,
+            masks,
+            xfms,
+            strict=True,
+        )
+        if not ((bold_file and mask_file) or xfm)
+    ]
+    if missing:
+        raise ValueError(
+            f'Neither BOLD data nor transforms were found for output spaces: {", ".join(missing)}.'
+        )
 
 
 def write_bidsignore(deriv_dir):
@@ -412,7 +509,8 @@ def write_derivative_description(input_dir, output_dir, dataset_links=None):
     desc['GeneratedBy'] = desc.get('GeneratedBy', [])
 
     # Add GeneratedBy from derivatives' dataset_description.jsons
-    for name, link in enumerate(dataset_links):
+    dataset_links = dict(dataset_links or {})
+    for name, link in dataset_links.items():
         if name not in ('templateflow', 'input'):
             dataset_desc = Path(link) / 'dataset_description.json'
             if dataset_desc.is_file():

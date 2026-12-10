@@ -116,6 +116,7 @@ def init_single_subject_wf(subject_id: str):
 
     from fmripost_template.interfaces.bids import DerivativesDataSink
     from fmripost_template.interfaces.reportlets import AboutSummary, SubjectSummary
+    from fmripost_template.utils.bids import drop_echo
 
     spaces = config.workflow.spaces
 
@@ -189,7 +190,7 @@ It is released under the
 
     ds_report_summary = pe.Node(
         DerivativesDataSink(
-            source_file=subject_data['bold'][0],
+            source_file=drop_echo(subject_data['bold'][0]),
             base_directory=config.execution.output_dir,
             desc='summary',
             datatype='figures',
@@ -201,7 +202,7 @@ It is released under the
 
     ds_report_about = pe.Node(
         DerivativesDataSink(
-            source_file=subject_data['bold'][0],
+            source_file=drop_echo(subject_data['bold'][0]),
             base_directory=config.execution.output_dir,
             desc='about',
             datatype='figures',
@@ -253,7 +254,9 @@ def bold_filters(subject_id: str) -> dict:
 def collect_bold_files(subject_id: str) -> dict:
     """Collect the BOLD runs of a subject to postprocess.
 
-    In raw+derivatives mode (``--derivatives``), there is one run per raw BOLD series.
+    In raw+derivatives mode (``--derivatives``), there is one run per raw BOLD series,
+    and a multi-echo run is listed once, by its first echo
+    (see :func:`~fmripost_template.utils.bids.first_echoes`).
     In derivatives-only mode, there is one run per preprocessed BOLD series in
     MNI152NLin6Asym space. Both are restricted by :func:`bold_filters`.
 
@@ -261,7 +264,7 @@ def collect_bold_files(subject_id: str) -> dict:
     """
     from bids.utils import listify
 
-    from fmripost_template.utils.bids import collect_derivatives
+    from fmripost_template.utils.bids import collect_derivatives, first_echoes
 
     filters = bold_filters(subject_id)
 
@@ -275,7 +278,7 @@ def collect_bold_files(subject_id: str) -> dict:
             allow_multiple=True,
             spaces=None,
         )
-        subject_data['bold'] = listify(subject_data['bold_raw'])
+        subject_data['bold'] = first_echoes(listify(subject_data['bold_raw']))
         return subject_data
 
     config.loggers.workflow.info('Derivatives-only workflow mode enabled')
@@ -296,33 +299,24 @@ def init_single_run_wf(bold_file):
     """Set up a single-run workflow for fMRIPost-template."""
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
 
-    from fmripost_template.utils.bids import collect_derivatives, run_entities
+    from fmripost_template.utils.bids import (
+        check_output_spaces,
+        collect_derivatives,
+        drop_echo,
+        run_entities,
+    )
 
     spaces = config.workflow.spaces
 
-    workflow = Workflow(name=_get_wf_name(bold_file, 'single_run'))
+    # Outputs of a multi-echo run describe fMRIPrep's combined series, which has no echo
+    name_source = drop_echo(bold_file)
+
+    workflow = Workflow(name=_get_wf_name(name_source, 'single_run'))
     workflow.__desc__ = ''
 
     # Only the entities that identify the run, so neither entities of other runs
     # nor those of this file (e.g., space-MNI152NLin6Asym) leak into derivative queries
     entities = run_entities(bold_file)
-
-    # Attempt to extract the associated fmap ID
-    fmapid = None
-    all_fmapids = config.execution.layout.get_fmapids(
-        subject=entities['subject'],
-        session=entities.get('session', None),
-    )
-    if all_fmapids:
-        fmap_file = config.execution.layout.get_nearest(
-            bold_file,
-            to=all_fmapids,
-            suffix='xfm',
-            extension='.txt',
-            strict=False,
-            **{'from': 'boldref'},
-        )
-        fmapid = config.execution.layout.get_file(fmap_file).entities['to']
 
     functional_cache = defaultdict(list, {})
     if config.execution.derivatives:
@@ -331,7 +325,7 @@ def init_single_run_wf(bold_file):
             raw_dataset=config.execution.layout,
             derivatives_dataset=None,
             entities=entities,
-            fieldmap_id=fmapid,
+            fieldmap_id=None,
             allow_multiple=False,
             spaces=None,
         )
@@ -342,7 +336,7 @@ def init_single_run_wf(bold_file):
                     raw_dataset=None,
                     derivatives_dataset=deriv_dir,
                     entities=entities,
-                    fieldmap_id=fmapid,
+                    fieldmap_id=None,
                     allow_multiple=False,
                     spaces=spaces,
                 ),
@@ -367,11 +361,14 @@ def init_single_run_wf(bold_file):
                 raw_dataset=None,
                 derivatives_dataset=config.execution.layout,
                 entities=entities,
-                fieldmap_id=fmapid,
+                fieldmap_id=None,
                 allow_multiple=False,
                 spaces=spaces,
             ),
         )
+
+    if spaces is not None:
+        check_output_spaces(functional_cache, spaces)
 
     config.loggers.workflow.info(
         (
@@ -397,7 +394,7 @@ def init_single_run_wf(bold_file):
     for node in workflow.list_node_names():
         if node.split('.')[-1].startswith('ds_'):
             workflow.get_node(node).inputs.base_directory = config.execution.output_dir
-            workflow.get_node(node).inputs.source_file = bold_file
+            workflow.get_node(node).inputs.source_file = name_source
 
     return workflow
 
