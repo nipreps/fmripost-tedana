@@ -5,10 +5,27 @@ sections:
   reportlets:
   - bids: {datatype: figures, desc: summary, suffix: bold}
 
+- name: Functional
+  ordering: session,task,acquisition,ceagent,reconstruction,direction,run,echo
+  reportlets:
+  - bids: {datatype: figures, desc: tedana, suffix: bold}
+    caption: Classification of the ICA components by tedana.
+    subtitle: Multi-echo denoising with tedana
+  - bids: {datatype: figures, desc: carpetOptcom, suffix: bold}
+    caption: |
+      Carpet plot of the optimally combined data, before denoising.
+      Each row is a voxel and each column a volume.
+    subtitle: Optimally combined data
+  - bids: {datatype: figures, desc: carpetDenoised, suffix: bold}
+    caption: |
+      Carpet plot of the optimally combined data, after the components that tedana
+      rejected were removed.
+    subtitle: Denoised data
+
 - name: About
   nested: true
   reportlets:
-  - bids: {datatype: figures, desc: about, suffix: T1w}
+  - bids: {datatype: figures, desc: about, suffix: bold}
   - custom: boilerplate
     path: '{out_dir}/logs'
     bibfile: ['fmripost_tedana', 'data/boilerplate.bib']

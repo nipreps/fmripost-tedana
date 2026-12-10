@@ -127,3 +127,21 @@ def test_generate_reports_keeps_subject_label(tmp_path, monkeypatch):
         'sub-s01_ses-a_func.html',
         'sub-s01_ses-b_func.html',
     ]
+
+
+def test_report_specs_show_tedana_reportlets():
+    """Subject and functional reports show tedana's reportlets and the About section."""
+    import yaml
+
+    from fmripost_tedana.data import load as load_data
+
+    for spec_name in ('reports-spec.yml', 'reports-spec-func.yml'):
+        spec = yaml.safe_load(load_data(spec_name).read_text())
+        reportlets = [
+            reportlet.get('bids', {})
+            for section in spec['sections']
+            for reportlet in section['reportlets']
+        ]
+        descs = {(bids.get('desc'), bids.get('suffix')) for bids in reportlets}
+        for desc in ('tedana', 'carpetOptcom', 'carpetDenoised', 'about'):
+            assert (desc, 'bold') in descs, (spec_name, desc)
