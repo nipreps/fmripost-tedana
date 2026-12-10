@@ -28,7 +28,7 @@ import json
 from collections import defaultdict
 from pathlib import Path
 
-from bids.layout import BIDSLayout
+from bids.layout import BIDSLayout, Config
 from bids.utils import listify
 from niworkflows.utils.spaces import SpatialReferences
 
@@ -191,6 +191,17 @@ def collect_derivatives(
             patterns = _spec['default_path_patterns']
 
         _spec.pop('queries')
+
+        # Newer PyBIDS releases define some of our custom entities (e.g., segmentation)
+        # in their built-in configs, and registering an entity twice fails while indexing.
+        builtin_entities = {
+            name
+            for config_name in ('bids', 'derivatives')
+            for name in Config.load(config_name).entities
+        }
+        _spec['entities'] = [
+            entity for entity in _spec['entities'] if entity['name'] not in builtin_entities
+        ]
 
     config = ['bids', 'derivatives']
     if _spec:
