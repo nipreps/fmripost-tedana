@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "fmripost-tedana"
 description = 'Run tedana on fMRIPrep derivatives in a BIDS App'
-readme = "README.rst"
+readme = "long_description.rst"
 requires-python = ">=3.13"
 license = {file = "LICENSE"}
 keywords = []
