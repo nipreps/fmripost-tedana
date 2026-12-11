@@ -219,3 +219,67 @@ def test_init_single_run_wf_missing_transform(monkeypatch):
         bold_file = collect_bold_files('01')['bold'][0]
         with pytest.raises(ValueError, match='anatomical-to-MNI152NLin6Asym transform'):
             init_single_run_wf(bold_file)
+
+
+def test_init_single_run_wf_anat_space_mismatch(monkeypatch):
+    """The anatomical space is the one fMRIPrep coregistered the BOLD data to."""
+    import pytest
+
+    with mock_config():
+        _set_output_spaces('T2w', monkeypatch)
+        bold_file = collect_bold_files('01')['bold'][0]
+        with pytest.raises(ValueError, match='coregistered the BOLD data to the T1w image'):
+            init_single_run_wf(bold_file)
+
+
+def _write_anat(root, session, *, xfm=True, run='1'):
+    """Write an fMRIPrep-like anatomical reference, its mask and a cohort transform."""
+    import nibabel as nb
+    import numpy as np
+
+    root.mkdir(parents=True, exist_ok=True)
+    (root / 'dataset_description.json').write_text(
+        json.dumps({'Name': 'anat', 'BIDSVersion': '1.10.0', 'DatasetType': 'derivative'}),
+    )
+    anat_dir = root / 'sub-01' / f'ses-{session}' / 'anat'
+    anat_dir.mkdir(parents=True)
+    prefix = f'sub-01_ses-{session}_run-{run}'
+    img = nb.Nifti1Image(np.zeros((2, 2, 2), dtype=np.uint8), np.eye(4))
+    img.to_filename(anat_dir / f'{prefix}_desc-preproc_T1w.nii.gz')
+    img.to_filename(anat_dir / f'{prefix}_desc-brain_mask.nii.gz')
+    if xfm:
+        (anat_dir / f'{prefix}_from-T1w_to-MNIInfant+1_mode-image_xfm.h5').touch()
+
+    return anat_dir
+
+
+def test_collect_anatomical_one_session_and_dataset(tmp_path, monkeypatch):
+    """The reference, mask and transforms come from one session of one dataset."""
+    from niworkflows.utils.spaces import Reference, SpatialReferences
+
+    from fmripost_tedana.workflows.base import _collect_anatomical
+
+    # The first dataset has no transform to the template, so the second one is used
+    incomplete = tmp_path / 'incomplete'
+    _write_anat(incomplete, '02', xfm=False)
+    complete = tmp_path / 'complete'
+    anat_dir = _write_anat(complete, '02')
+    _write_anat(complete, '03')
+
+    spaces = SpatialReferences([Reference('MNIInfant', {'cohort': 1})])
+    spaces.checkpoint()
+    monkeypatch.setattr(config.workflow, 'spaces', spaces)
+    anat = _collect_anatomical(
+        {'boldref2anat': 'sub-01_ses-01_from-boldref_to-T1w_mode-image_xfm.txt'},
+        {'native': False, 'anat': True, 'std': ['MNIInfant:cohort-1']},
+        {'subject': '01', 'session': '01'},
+        [incomplete, complete],
+    )
+
+    assert anat == {
+        'anat_preproc': str(anat_dir / 'sub-01_ses-02_run-1_desc-preproc_T1w.nii.gz'),
+        'anat_mask': str(anat_dir / 'sub-01_ses-02_run-1_desc-brain_mask.nii.gz'),
+        'anat2outputspaces_xfm': [
+            str(anat_dir / 'sub-01_ses-02_run-1_from-T1w_to-MNIInfant+1_mode-image_xfm.h5'),
+        ],
+    }

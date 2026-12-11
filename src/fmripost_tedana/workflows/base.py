@@ -319,7 +319,6 @@ def init_single_run_wf(bold_file):
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
 
     from fmripost_tedana.utils.bids import (
-        collect_anatomical,
         collect_derivatives,
         collect_echoes,
         drop_echo,
@@ -410,29 +409,17 @@ def init_single_run_wf(bold_file):
 
     output_spaces = get_output_spaces()
     if output_spaces['anat'] or output_spaces['std']:
-        # The anatomical derivatives may be in any derivatives dataset (e.g., anatomical
-        # derivatives computed apart), and are taken from the first that has them
-        std_names = [space.split(':')[0] for space in output_spaces['std']]
-        anat = {
-            'anat_preproc': None,
-            'anat_mask': None,
-            'anat2outputspaces_xfm': [None] * len(std_names),
-        }
-        for derivatives_dataset in derivatives_datasets:
-            found = collect_anatomical(derivatives_dataset, entities, std_names)
-            for key in ('anat_preproc', 'anat_mask'):
-                anat[key] = anat[key] or found[key]
-
-            anat['anat2outputspaces_xfm'] = [
-                xfm or new
-                for xfm, new in zip(
-                    anat['anat2outputspaces_xfm'],
-                    found['anat2outputspaces_xfm'],
-                    strict=True,
-                )
-            ]
-
-        functional_cache.update(anat)
+        functional_cache.update(
+            _collect_anatomical(
+                functional_cache,
+                output_spaces,
+                entities,
+                # The anatomical derivatives of the echoes' preprocessing first
+                sorted(
+                    derivatives_datasets, key=lambda dataset: dataset is not derivatives_dataset
+                ),
+            ),
+        )
 
     check_resampling_inputs(functional_cache, output_spaces)
 
@@ -525,17 +512,77 @@ def get_output_spaces() -> dict:
     >>> config.workflow.spaces.checkpoint()
     >>> get_output_spaces()
     {'native': True, 'anat': False, 'std': []}
+    >>> config.workflow.spaces = SpatialReferences([Reference('fsaverage', {'den': '10k'})])
+    >>> config.workflow.spaces.checkpoint()
+    >>> try:
+    ...     get_output_spaces()
+    ... except ValueError as err:
+    ...     print(str(err).split(':')[0])
+    tedana's outputs cannot be written in these output spaces
     """
     spaces = config.workflow.spaces
     # Spaces added after the requested ones (e.g., MNI152NLin6Asym) are not outputs
     requested = spaces.cached if spaces.is_cached() else spaces
     nonstd = set(requested.get_nonstandard())
     std = requested.get_spaces(nonstandard=False, dim=(3,))
+    unsupported = [
+        ref.fullname
+        for ref in requested.references
+        if ref.space not in NATIVE_SPACES | ANAT_SPACES and not (ref.standard and ref.dim == 3)
+    ]
+    if unsupported:
+        raise ValueError(
+            "tedana's outputs cannot be written in these output spaces: "
+            f'{", ".join(unsupported)}. Supported spaces are func, T1w (or T2w, or anat) '
+            'and volumetric standard spaces.'
+        )
+
     return {
         'native': not (nonstd or std) or bool(nonstd & NATIVE_SPACES),
         'anat': bool(nonstd & ANAT_SPACES),
         'std': std,
     }
+
+
+def _collect_anatomical(functional_cache, output_spaces, entities, derivatives_datasets):
+    """Collect the anatomical derivatives of one fMRIPrep run, to resample tedana's outputs.
+
+    The anatomical reference, its mask and the transforms to the standard spaces must
+    describe the image that fMRIPrep's coregistration transform targets, so they are all
+    taken from the first of ``derivatives_datasets`` that has them all.
+    """
+    from bids.layout import parse_file_entities
+
+    from fmripost_tedana.utils.bids import collect_anatomical
+
+    anat_suffix = None
+    if functional_cache.get('boldref2anat'):
+        target = parse_file_entities(functional_cache['boldref2anat']).get('to')
+        anat_suffix = target if target in ('T1w', 'T2w') else None
+
+    spaces = config.workflow.spaces
+    requested = spaces.cached if spaces.is_cached() else spaces
+    requested = set(requested.get_nonstandard()) & {'T1w', 'T2w'}
+    if anat_suffix and requested - {anat_suffix}:
+        raise ValueError(
+            f'Cannot resample to {", ".join(sorted(requested))}: fMRIPrep coregistered the '
+            f'BOLD data to the {anat_suffix} image. Request {anat_suffix} (or anat) instead.'
+        )
+
+    anat = None
+    for dataset in derivatives_datasets:
+        found = collect_anatomical(dataset, entities, output_spaces['std'], anat_suffix)
+        if anat is None:
+            anat = found
+
+        complete = all(found['anat2outputspaces_xfm'])
+        if output_spaces['anat']:
+            complete = complete and found['anat_preproc'] and found['anat_mask']
+
+        if complete:
+            return found
+
+    return anat
 
 
 def check_resampling_inputs(functional_cache: dict, output_spaces: dict) -> None:
@@ -585,6 +632,7 @@ def init_resampling(
     echo_file,
 ):
     """Resample tedana's outputs to the anatomical and standard output spaces."""
+    from bids.layout import parse_file_entities
     from fmriprep.utils.misc import estimate_bold_mem_usage
     from smriprep.workflows.outputs import init_template_iterator_wf
 
@@ -646,10 +694,7 @@ def init_resampling(
         anat_wf.inputs.inputnode.resolution = 'native'
         anat_wf.inputs.inputnode.target_ref_file = functional_cache['anat_preproc']
         anat_wf.inputs.inputnode.target_mask = functional_cache['anat_mask']
-        anat_space = 'T1w'
-        if re.search(r'_T2w\.nii(\.gz)?$', functional_cache['anat_preproc']):
-            anat_space = 'T2w'
-
+        anat_space = parse_file_entities(functional_cache['anat_preproc'])['suffix']
         _connect(anat_wf, target='anat', space=anat_space)
 
     if output_spaces['std']:

@@ -546,6 +546,7 @@ def collect_anatomical(
     derivatives_dataset: Path | BIDSLayout,
     entities: dict,
     std_spaces: Iterable[str] = (),
+    anat_suffix: str | None = None,
 ) -> dict:
     """Collect the anatomical derivatives that tedana's outputs are resampled with.
 
@@ -553,6 +554,8 @@ def collect_anatomical(
     (e.g., by fMRIPrep, from the T1w image of the first session), and may have a ``run``
     entity. The run's session and the subject level are searched first, then the other
     sessions of the run's subject, in alphabetical order.
+    The brain mask and the transforms are taken from the session of the anatomical
+    reference, so they all describe the same image.
 
     Parameters
     ----------
@@ -561,7 +564,10 @@ def collect_anatomical(
     entities : dict
         Entities of the run (see :func:`run_entities`).
     std_spaces : list[str]
-        Names of the standard spaces, e.g., ``MNI152NLin2009cAsym``.
+        Standard spaces, e.g., ``MNI152NLin2009cAsym`` or ``MNIInfant:cohort-1``.
+    anat_suffix : str | None
+        Suffix of the anatomical reference (``T1w`` or ``T2w``), i.e., the target of
+        fMRIPrep's coregistration transform. Either, if None.
 
     Returns
     -------
@@ -579,30 +585,51 @@ def collect_anatomical(
     ...     root,
     ...     {'subject': '01', 'session': None},
     ...     ['MNI152NLin2009cAsym', 'MNI152NLin6Asym'],
+    ...     anat_suffix='T1w',
     ... )
     >>> Path(anat['anat_preproc']).name
     'sub-01_desc-preproc_T1w.nii.gz'
     >>> [Path(xfm).name if xfm else xfm for xfm in anat['anat2outputspaces_xfm']]
     ['sub-01_from-T1w_to-MNI152NLin2009cAsym_mode-image_xfm.h5', None]
+    >>> t2w = collect_anatomical(root, {'subject': '01', 'session': None}, anat_suffix='T2w')
+    >>> t2w['anat_preproc'] is None
+    True
     """
     spec = json.loads(load_data.readable('io_spec.json').read_text())['queries']
     layout = derivatives_dataset
     if not isinstance(layout, BIDSLayout):
         layout = BIDSLayout(layout, config=['bids', 'derivatives'], validate=False)
 
+    session_queries = [{'session': [entities.get('session'), None]}, {}]
+
     def _get(query):
         query = {key: value for key, value in query.items() if key != 'run'}
         query['subject'] = entities.get('subject')
-        for sessions in ({'session': [entities.get('session'), None]}, {}):
+        for sessions in session_queries:
             found = sorted(layout.get(return_type='filename', **query, **sessions))
             if found:
                 return found[0]
 
         return None
 
-    anat = {key: _get(spec['derivatives'][key]) for key in ('anat_preproc', 'anat_mask')}
-    xfm_query = spec['transforms']['anat2mni152nlin6asym']
-    anat['anat2outputspaces_xfm'] = [_get({**xfm_query, 'to': space}) for space in std_spaces]
+    preproc_query = dict(spec['derivatives']['anat_preproc'])
+    xfm_query = dict(spec['transforms']['anat2mni152nlin6asym'])
+    if anat_suffix:
+        preproc_query['suffix'] = anat_suffix
+        xfm_query['from'] = anat_suffix
+
+    anat = {'anat_preproc': _get(preproc_query)}
+    if anat['anat_preproc']:
+        # The other derivatives of the same anatomical reference
+        session_queries = [
+            {'session': parse_file_entities(anat['anat_preproc']).get('session')},
+        ]
+
+    anat['anat_mask'] = _get(spec['derivatives']['anat_mask'])
+    # smriprep names the spaces of templates with cohorts, e.g., MNIInfant+1
+    anat['anat2outputspaces_xfm'] = [
+        _get({**xfm_query, 'to': space.replace(':cohort-', '+')}) for space in std_spaces
+    ]
     return anat
 
 
