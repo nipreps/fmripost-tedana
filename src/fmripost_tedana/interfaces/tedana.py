@@ -49,6 +49,7 @@ TEDANA_OUTPUTS = {
     'adaptive_mask': 'adaptive mask img',
     'ica_mixing': 'ICA mixing tsv',
     'ica_components': 'ICA components img',
+    'ica_zmaps': 'z-scored ICA components img',
     'metrics': 'ICA metrics tsv',
     'metrics_json': 'ICA metrics json',
 }
@@ -57,10 +58,6 @@ TEDANA_OUTPUTS = {
 #: ``desc`` of the reportlet). Figures that tedana did not make (e.g., the S0 map,
 #: which is not written for some fits) are left out.
 TEDANA_FIGURES = (
-    ('carpet_optcom.svg', 'carpetOptcom'),
-    ('carpet_denoised.svg', 'carpetDenoised'),
-    ('carpet_accepted.svg', 'carpetAccepted'),
-    ('carpet_rejected.svg', 'carpetRejected'),
     ('adaptive_mask.svg', 'adaptiveMask'),
     ('t2star_brain.svg', 't2starMap'),
     ('t2star_histogram.svg', 't2starHistogram'),
@@ -129,6 +126,7 @@ class _TedanaOutputSpec(TraitedSpec):
     adaptive_mask = File(exists=True, desc='Number of echoes with good signal in each voxel')
     ica_mixing = File(exists=True, desc='ICA mixing matrix')
     ica_components = File(exists=True, desc='ICA component maps')
+    ica_zmaps = File(exists=True, desc='z-scored ICA component maps')
     metrics = File(exists=True, desc='Metrics and classification of the ICA components')
     metrics_json = File(exists=True, desc='Description of the columns of metrics')
     report = File(exists=True, desc="tedana's HTML report")
@@ -540,3 +538,135 @@ def denoise_timeseries(data, mixing, *, rejected, accepted, method):
         betas = np.linalg.lstsq(noise, centered, rcond=None)[0]
 
     return data - noise @ betas
+
+
+class _TedanaComponentsRPTInputSpec(BaseInterfaceInputSpec):
+    in_file = File(
+        exists=True,
+        mandatory=True,
+        desc="tedana's optimally combined BOLD series, for its repetition time",
+    )
+    zmaps = File(exists=True, mandatory=True, desc="tedana's z-scored ICA component maps")
+    mixing = File(exists=True, mandatory=True, desc="tedana's ICA mixing matrix")
+    metrics = File(exists=True, mandatory=True, desc="tedana's ICA component metrics")
+    report_mask = File(exists=True, mandatory=True, desc='Brain mask, outlined on the maps')
+    out_report = File('tedana_components.svg', usedefault=True, desc='Reportlet file name')
+    compress_report = traits.Bool(True, usedefault=True, desc='Compress the SVG with SVGO')
+
+
+class _ReportletOutputSpec(TraitedSpec):
+    out_report = File(exists=True, desc='Reportlet')
+
+
+class TedanaComponentsRPT(SimpleInterface):
+    """Plot tedana's ICA components as fMRIPost-AROMA plots its components.
+
+    Each component's z-scored map, time series and power spectrum are plotted with
+    niworkflows' :func:`~niworkflows.viz.utils.plot_melodic_components`, in red if
+    tedana rejected it and in green otherwise. tedana's outputs are written in the
+    layout of a MELODIC directory for it.
+    """
+
+    input_spec = _TedanaComponentsRPTInputSpec
+    output_spec = _ReportletOutputSpec
+
+    def _run_interface(self, runtime):
+        import numpy as np
+        import pandas as pd
+        from niworkflows.viz.utils import plot_melodic_components
+
+        mixing = pd.read_table(self.inputs.mixing)
+        metrics = pd.read_table(self.inputs.metrics).set_index('Component').reindex(mixing.columns)
+        melodic_dir = Path(runtime.cwd, 'melodic')
+        melodic_dir.mkdir(exist_ok=True)
+        Path(melodic_dir, 'melodic_IC.nii.gz').unlink(missing_ok=True)
+        os.symlink(self.inputs.zmaps, melodic_dir / 'melodic_IC.nii.gz')
+
+        timeseries = mixing.to_numpy()
+        np.savetxt(melodic_dir / 'melodic_mix', timeseries)
+        # Power spectra, without the mean, as MELODIC's
+        power = np.abs(np.fft.rfft(timeseries - timeseries.mean(axis=0), axis=0)[1:]) ** 2
+        np.savetxt(melodic_dir / 'melodic_FTmix', power)
+        variance = metrics['variance explained'].to_numpy()
+        np.savetxt(melodic_dir / 'melodic_ICstats', np.column_stack([variance, variance]))
+        rejected = np.flatnonzero(metrics['classification'].to_numpy() == 'rejected') + 1
+        noise_file = melodic_dir / 'noise_components.csv'
+        noise_file.write_text(','.join(str(component) for component in rejected) + '\n')
+
+        out_file = os.path.join(runtime.cwd, self.inputs.out_report)
+        plot_melodic_components(
+            melodic_dir=str(melodic_dir),
+            in_file=self.inputs.in_file,
+            out_file=out_file,
+            compress=self.inputs.compress_report,
+            report_mask=self.inputs.report_mask,
+            noise_components_file=str(noise_file) if rejected.size else None,
+        )
+        self._results['out_report'] = out_file
+        return runtime
+
+
+class _KappaRhoRPTInputSpec(BaseInterfaceInputSpec):
+    metrics = File(exists=True, mandatory=True, desc="tedana's ICA component metrics")
+    out_report = File('kappa_rho.svg', usedefault=True, desc='Reportlet file name')
+
+
+class KappaRhoRPT(SimpleInterface):
+    """Plot the kappa and rho of tedana's ICA components, by classification.
+
+    Kappa measures how much of a component's signal depends on the echo time, as
+    BOLD signal does, and rho how much does not. The size of each point is the
+    variance that the component explains.
+    """
+
+    input_spec = _KappaRhoRPTInputSpec
+    output_spec = _ReportletOutputSpec
+
+    def _run_interface(self, runtime):
+        import matplotlib as mpl
+
+        mpl.use('Agg')
+        import matplotlib.pyplot as plt
+        import pandas as pd
+
+        metrics = pd.read_table(self.inputs.metrics)
+        colors = {'accepted': '#69A00A', 'rejected': '#E8384F'}
+        variance = metrics['variance explained']
+        sizes = 10 + 290 * variance / max(variance.max(), 1e-12)
+
+        fig, ax = plt.subplots(figsize=(6, 5))
+        for classification, group in metrics.groupby('classification', sort=True):
+            ax.scatter(
+                group['kappa'],
+                group['rho'],
+                s=sizes[group.index],
+                c=colors.get(classification, '#999999'),
+                alpha=0.6,
+                edgecolors='k',
+                linewidths=0.5,
+                label=f'{classification.capitalize()} ({len(group)})',
+            )
+
+        ax.set_xscale('log')
+        ax.set_yscale('log')
+        # Plain tick labels, at 1, 2 and 5 times powers of ten
+        for axis in (ax.xaxis, ax.yaxis):
+            axis.set_major_locator(mpl.ticker.LogLocator(subs=(1, 2, 5)))
+            axis.set_major_formatter(mpl.ticker.FormatStrFormatter('%g'))
+            axis.set_minor_formatter(mpl.ticker.NullFormatter())
+
+        ax.set_xlabel('Kappa (TE-dependence)')
+        ax.set_ylabel('Rho (TE-independence)')
+        legend = ax.legend(title='Point size: variance explained', fontsize=8, title_fontsize=8)
+        # The same size for every class: in the plot, sizes are those of the components
+        for handle in legend.legend_handles:
+            handle.set_sizes([40])
+        for spine in ('top', 'right'):
+            ax.spines[spine].set_visible(False)
+
+        fig.tight_layout()
+        out_file = os.path.join(runtime.cwd, self.inputs.out_report)
+        fig.savefig(out_file, format='svg')
+        plt.close(fig)
+        self._results['out_report'] = out_file
+        return runtime

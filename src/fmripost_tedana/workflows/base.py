@@ -408,19 +408,17 @@ def init_single_run_wf(bold_file):
     if not functional_cache['bold_mask_native']:
         raise ValueError(f'No brain mask in the native BOLD space found for {name_source}.')
 
+    # The anatomical derivatives, for the output spaces and the carpet plots,
+    # from those of the echoes' preprocessing first
     output_spaces = get_output_spaces()
-    if output_spaces['anat'] or output_spaces['std']:
-        functional_cache.update(
-            _collect_anatomical(
-                functional_cache,
-                output_spaces,
-                entities,
-                # The anatomical derivatives of the echoes' preprocessing first
-                sorted(
-                    derivatives_datasets, key=lambda dataset: dataset is not derivatives_dataset
-                ),
-            ),
-        )
+    functional_cache.update(
+        _collect_anatomical(
+            functional_cache,
+            output_spaces,
+            entities,
+            sorted(derivatives_datasets, key=lambda dataset: dataset is not derivatives_dataset),
+        ),
+    )
 
     check_resampling_inputs(functional_cache, output_spaces)
 
@@ -455,6 +453,14 @@ def init_single_run_wf(bold_file):
     tedana_wf.inputs.inputnode.echo_files = echo_files
     tedana_wf.inputs.inputnode.bold_mask = functional_cache['bold_mask_native']
     workflow.add_nodes([tedana_wf])
+    init_carpetplots(
+        workflow,
+        tedana_wf,
+        functional_cache=functional_cache,
+        name_source=name_source,
+        skip_vols=skip_vols,
+        echo_file=echo_files[0],
+    )
 
     if not (output_spaces['anat'] or output_spaces['std']):
         return workflow
@@ -656,6 +662,71 @@ def check_resampling_inputs(functional_cache: dict, output_spaces: dict) -> None
         raise ValueError(f'Not found for the output spaces: {", ".join(missing)}.')
 
 
+def init_carpetplots(
+    workflow,
+    tedana_wf,
+    *,
+    functional_cache,
+    name_source,
+    skip_vols,
+    echo_file,
+):
+    """Plot tedana's series in the native BOLD space with fMRIPrep's carpet plots."""
+    from fmriprep.utils.misc import estimate_bold_mem_usage
+
+    from fmripost_tedana.workflows.tedana import denoised_outputs, init_carpetplot_wf
+
+    segmentation = None
+    if functional_cache.get('mni2009c2anat_xfm'):
+        segmentation = 'template'
+    elif functional_cache.get('anat_dseg'):
+        segmentation = 'dseg'
+
+    missing = []
+    for key, desc in (
+        ('bold_confounds', "fMRIPrep's confounds"),
+        ('boldref2anat', 'the BOLD-reference-to-anatomical transform'),
+    ):
+        if not functional_cache.get(key):
+            missing.append(desc)
+
+    if segmentation is None:
+        missing.append(
+            'an anatomical segmentation or the transform from MNI152NLin2009cAsym to the '
+            'anatomical space',
+        )
+
+    if missing:
+        config.loggers.workflow.warning(
+            f'No carpet plots for {os.path.basename(name_source)}: {_join(missing)} not found.',
+        )
+        return
+
+    series = ('optcom', *dict(denoised_outputs()))
+    carpetplot_wf = init_carpetplot_wf(
+        bold_file=name_source,
+        series=series,
+        metadata=_bold_metadata(echo_file),
+        skip_vols=skip_vols,
+        segmentation=segmentation,
+        mem_gb=estimate_bold_mem_usage(echo_file)[1]['resampled'],
+    )
+    inputs = carpetplot_wf.inputs.inputnode
+    inputs.bold_mask = functional_cache['bold_mask_native']
+    inputs.confounds_file = functional_cache['bold_confounds']
+    inputs.boldref2anat_xfm = functional_cache['boldref2anat']
+    if segmentation == 'template':
+        inputs.std2anat_xfm = functional_cache['mni2009c2anat_xfm']
+    else:
+        inputs.anat_dseg = functional_cache['anat_dseg']
+
+    workflow.connect([
+        (tedana_wf, carpetplot_wf, [
+            (f'outputnode.{output}', f'inputnode.{output}') for output in series
+        ]),
+    ])  # fmt:skip
+
+
 def _std_references():
     """The requested volumetric standard spaces, with their specs (e.g., resolution)."""
     spaces = config.workflow.spaces
@@ -729,7 +800,7 @@ def init_resampling(
         denoising_methods,
     )
 
-    metadata = config.execution.layout.get_metadata(echo_file)
+    metadata = _bold_metadata(echo_file)
     mem_gb = estimate_bold_mem_usage(echo_file)[1]
     methods = list(zip(denoising_methods(), denoised_outputs(), strict=True))
     # The outputs are named as tedana's, and the brain mask as fMRIPrep's
@@ -936,6 +1007,33 @@ def init_resampling(
         _resample(std_wf, target='std')
 
     return from_fmriprep, resampled
+
+
+def _bold_metadata(bold_file):
+    """Return the metadata of a BOLD series, with its repetition time.
+
+    The metadata come from the layout of the input dataset, or else from the file's
+    sidecar (e.g., for derivatives in raw+derivatives mode), and the repetition time,
+    if neither has it, from the NIfTI header.
+    """
+    import json
+    from pathlib import Path
+
+    import nibabel as nb
+
+    try:
+        metadata = dict(config.execution.layout.get_metadata(bold_file))
+    except (KeyError, ValueError):
+        metadata = {}
+
+    sidecar = Path(re.sub(r'\.nii(\.gz)?$', '.json', str(bold_file)))
+    if 'RepetitionTime' not in metadata and sidecar.is_file():
+        metadata.update(json.loads(sidecar.read_text()))
+
+    if 'RepetitionTime' not in metadata:
+        metadata['RepetitionTime'] = float(nb.load(bold_file).header.get_zooms()[3])
+
+    return metadata
 
 
 def _res_entity(resolution):

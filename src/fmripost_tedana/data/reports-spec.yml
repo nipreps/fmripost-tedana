@@ -13,23 +13,36 @@ sections:
       Classification of the ICA components by tedana.
       tedana's own report shows the time series, the spectrum and the maps of each component.
     subtitle: Multi-echo denoising with tedana
-  - bids: {datatype: figures, desc: carpetOptcom, suffix: bold}
+  - bids: {datatype: figures, desc: tedanaComponents, suffix: bold}
     caption: |
-      Carpet plot of the optimally combined data, before denoising.
-      Each row is a voxel and each column a volume.
+      tedana's ICA components: the z-scored map, the time series and the power spectrum of
+      each, in red if tedana rejected it, and in green if it accepted it.
+    subtitle: ICA components
+  - bids: {datatype: figures, desc: kappaRho, suffix: bold}
+    caption: |
+      Kappa, the TE-dependence of a component's signal, as BOLD signal's, and rho, its
+      TE-independence, of each ICA component, by tedana's classification.
+      The size of each point is the variance that the component explains.
+    subtitle: Kappa and rho of the components
+  - bids: {datatype: figures, desc: optcomCarpetplot, suffix: bold}
+    caption: |
+      Carpet plot of the optimally combined data, before denoising, in the native BOLD space,
+      under the head motion and framewise displacement estimated by fMRIPrep.
+      Each row is a voxel, grouped by tissue, and each column a volume.
     subtitle: Optimally combined data
-  - bids: {datatype: figures, desc: carpetDenoised, suffix: bold}
+  - bids: {datatype: figures, desc: nonaggrDenoisedCarpetplot, suffix: bold}
     caption: |
-      Carpet plot of the optimally combined data, after the components that tedana
-      rejected were removed, as tedana denoises them (non-aggressively, or with --tedort,
-      orthogonalized).
-    subtitle: Denoised data
-  - bids: {datatype: figures, desc: carpetAccepted, suffix: bold}
-    caption: Carpet plot of the signal of the components that tedana accepted.
-    subtitle: Accepted components
-  - bids: {datatype: figures, desc: carpetRejected, suffix: bold}
-    caption: Carpet plot of the signal of the components that tedana rejected.
-    subtitle: Rejected components
+      Carpet plot of the data denoised non-aggressively (the fit of the rejected components,
+      fit along with the others, was subtracted).
+    subtitle: Non-aggressively denoised data
+  - bids: {datatype: figures, desc: aggrDenoisedCarpetplot, suffix: bold}
+    caption: Carpet plot of the data denoised aggressively (the rejected components were regressed out).
+    subtitle: Aggressively denoised data
+  - bids: {datatype: figures, desc: orthaggrDenoisedCarpetplot, suffix: bold}
+    caption: |
+      Carpet plot of the data denoised with the rejected components orthogonalized with respect
+      to the accepted ones.
+    subtitle: Orthogonalized aggressively denoised data
   - bids: {datatype: figures, desc: adaptiveMask, suffix: bold}
     caption: |
       Number of echoes with good signal in each voxel (the adaptive mask).

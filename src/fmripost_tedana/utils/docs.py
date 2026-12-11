@@ -40,7 +40,8 @@ def _write_skeleton(root):
     The run has three echoes in the native BOLD space (as written by fMRIPrep's
     ``--me-output-echos``), a brain mask and confounds, as well as the combined
     series and its brain mask in the T1w and MNI152NLin6Asym (res-2) spaces.
-    There is also a T1w reference with its brain mask, the transform from the BOLD
+    There is also a T1w reference with its brain mask and segmentation, the transform
+    from the BOLD
     reference to the T1w space, and the transforms from the T1w space to
     MNI152NLin2009cAsym and MNI152NLin6Asym.
     The BOLD series are tiny images: building the workflows reads their headers only.
@@ -96,6 +97,9 @@ def _write_skeleton(root):
     )
     nb.Nifti1Image(np.ones((4, 4, 4), dtype=np.uint8), np.eye(4)).to_filename(
         anat_dir / 'sub-01_desc-brain_mask.nii.gz',
+    )
+    nb.Nifti1Image(np.ones((4, 4, 4), dtype=np.uint8), np.eye(4)).to_filename(
+        anat_dir / 'sub-01_dseg.nii.gz',
     )
     for template in ('MNI152NLin2009cAsym', 'MNI152NLin6Asym'):
         (anat_dir / f'sub-01_from-T1w_to-{template}_mode-image_xfm.h5').touch()

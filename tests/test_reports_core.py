@@ -179,8 +179,20 @@ def test_report_specs_show_tedana_reportlets():
         }
 
     for spec_name in ('reports-spec.yml', 'reports-spec-func.yml'):
-        for desc in ('tedana', 'carpetOptcom', 'carpetDenoised'):
+        for desc in (
+            'tedana',
+            'tedanaComponents',
+            'kappaRho',
+            'optcomCarpetplot',
+            'aggrDenoisedCarpetplot',
+            'nonaggrDenoisedCarpetplot',
+            'orthaggrDenoisedCarpetplot',
+        ):
             assert (desc, 'bold') in _descs(spec_name), (spec_name, desc)
+
+        # fMRIPrep's carpet plots replace tedana's
+        for desc in ('carpetOptcom', 'carpetDenoised', 'carpetAccepted', 'carpetRejected'):
+            assert (desc, 'bold') not in _descs(spec_name), (spec_name, desc)
 
     for spec_name in ('reports-spec.yml', 'reports-spec-anat.yml'):
         assert ('about', 'bold') in _descs(spec_name), spec_name

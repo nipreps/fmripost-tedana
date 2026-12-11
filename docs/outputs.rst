@@ -58,10 +58,17 @@ For each run, they show:
 
 - a summary of the classification of the ICA components,
   with a link to *tedana*'s own report;
-- *tedana*'s figures: "carpet" plots of the optimally combined data before and after
-  denoising, and of the accepted and rejected components, the adaptive mask,
-  the T2* and S0 maps and their distributions, the error of the T2* and S0 fit,
-  and the selection of the number of PCA components;
+- the ICA components, as *fMRIPost-AROMA* shows its own: the map, time series and
+  power spectrum of each, in red if *tedana* rejected it;
+- the kappa and rho of each component, by classification;
+- *fMRIPrep*'s "carpet" plots of the optimally combined data, and of the data denoised with
+  each method of ``--denoising-method``, in the native BOLD space, with the head motion
+  and framewise displacement from *fMRIPrep*'s confounds.
+  The voxels are grouped by tissue with *fMRIPrep*'s carpet-plot parcellation of
+  MNI152NLin2009cAsym, if its transform to the anatomical space is in the derivatives,
+  or else with the anatomical segmentation (gray matter, and white matter and CSF);
+- *tedana*'s figures of the adaptive mask, the T2* and S0 maps and their distributions,
+  the error of the T2* and S0 fit, and the selection of the number of PCA components;
 - *tedana*'s description of the methods of the run, with its references.
   Unlike the boilerplate of the report, it includes the numbers of components.
 

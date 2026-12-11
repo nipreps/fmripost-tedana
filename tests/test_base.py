@@ -106,6 +106,20 @@ def test_init_single_run_wf_tedana_inputs():
         assert tedana.inputs.echo_times == [0.015, 0.03, 0.045]
         assert tedana.inputs.dummy_scans == 0
 
+        # tedana's figures, and fMRIPrep's carpet plots of its series, with the anatomical
+        # segmentation (there is no transform from MNI152NLin2009cAsym)
+        assert run_wf.get_node('tedana_wf.components_rpt') is not None
+        assert run_wf.get_node('tedana_wf.kappa_rho_rpt') is not None
+        carpetplot_wf = run_wf.get_node('carpetplot_wf')
+        inputs = carpetplot_wf.get_node('inputnode').inputs
+        assert os.path.basename(inputs.anat_dseg) == 'sub-01_dseg.nii.gz'
+        assert os.path.basename(inputs.confounds_file) == (
+            'sub-01_task-rest_desc-confounds_timeseries.tsv'
+        )
+        for series in ('optcom', 'nonaggrDenoised'):
+            ds_carpetplot = carpetplot_wf.get_node(f'ds_report_{series}_carpetplot')
+            assert ds_carpetplot.inputs.desc == f'{series}Carpetplot'
+
         # Outputs are named after the combined run in the native BOLD space
         ds_denoised = run_wf.get_node('tedana_wf.ds_nonaggrDenoised')
         assert ds_denoised.inputs.desc == 'nonaggrDenoised'
@@ -174,8 +188,9 @@ def test_init_single_run_wf_output_spaces(monkeypatch):
         run_wf = init_single_run_wf(bold_file)
 
         # The native BOLD space was not requested, but tedana's tables are written
+        # The native denoised series is not written, but it is computed for the carpet plots
         assert run_wf.get_node('tedana_wf.ds_nonaggrDenoised') is None
-        assert run_wf.get_node('tedana_wf.denoise_nonaggr') is None
+        assert run_wf.get_node('tedana_wf.denoise_nonaggr') is not None
         assert run_wf.get_node('tedana_wf.ds_metrics') is not None
 
         # fMRIPrep's series in the T1w and MNI152NLin6Asym spaces are denoised
@@ -336,6 +351,8 @@ def test_collect_anatomical_one_session_and_dataset(tmp_path, monkeypatch):
     assert anat == {
         'anat_preproc': str(anat_dir / 'sub-01_ses-02_run-1_desc-preproc_T1w.nii.gz'),
         'anat_mask': str(anat_dir / 'sub-01_ses-02_run-1_desc-brain_mask.nii.gz'),
+        'anat_dseg': None,
+        'mni2009c2anat_xfm': None,
         'anat2outputspaces_xfm': [
             str(anat_dir / 'sub-01_ses-02_run-1_from-T1w_to-MNIInfant+1_mode-image_xfm.h5'),
         ],

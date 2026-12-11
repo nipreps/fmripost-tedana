@@ -573,8 +573,10 @@ def collect_anatomical(
     -------
     dict
         ``anat_preproc`` and ``anat_mask``, the anatomical reference and its brain mask,
-        and ``anat2outputspaces_xfm``, the transform to each of ``std_spaces``
-        (``None`` where none was found).
+        ``anat2outputspaces_xfm``, the transform to each of ``std_spaces``
+        (``None`` where none was found), and, for the carpet plots, ``anat_dseg``, the
+        anatomical segmentation, and ``mni2009c2anat_xfm``, the transform from
+        MNI152NLin2009cAsym to the anatomical space.
 
     Examples
     --------
@@ -626,6 +628,10 @@ def collect_anatomical(
         ]
 
     anat['anat_mask'] = _get(spec['derivatives']['anat_mask'])
+    anat['anat_dseg'] = _get(spec['derivatives']['anat_dseg'])
+    anat['mni2009c2anat_xfm'] = _get(
+        {**xfm_query, 'from': 'MNI152NLin2009cAsym', 'to': xfm_query['from']},
+    )
     # smriprep names the spaces of templates with cohorts, e.g., MNIInfant+1
     anat['anat2outputspaces_xfm'] = [
         _get({**xfm_query, 'to': space.replace(':cohort-', '+')}) for space in std_spaces

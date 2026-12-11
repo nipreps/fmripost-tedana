@@ -1,5 +1,7 @@
 """Tests for fmripost_tedana.interfaces.tedana."""
 
+from pathlib import Path
+
 import pandas as pd
 
 from fmripost_tedana.interfaces.tedana import TedanaSummary
@@ -59,7 +61,7 @@ def test_tedana_outputs(tmp_path, monkeypatch):
 
         (tmp_path / 'tedana' / 'figures').mkdir()
         # tedana makes some figures only with some options (e.g., no S0 map here)
-        for name in ('carpet_optcom', 'carpet_denoised', 'adaptive_mask', 'comp_000'):
+        for name in ('carpet_optcom', 'adaptive_mask', 't2star_brain', 'comp_000'):
             (tmp_path / 'tedana' / 'figures' / f'{name}.svg').touch()
 
         assert out_dir == str(tmp_path / 'tedana')
@@ -85,10 +87,11 @@ def test_tedana_outputs(tmp_path, monkeypatch):
     assert result.outputs.report_txt == str(tmp_path / 'tedana' / 'report.txt')
     assert result.outputs.references == str(tmp_path / 'tedana' / 'references.bib')
     # The figures of the visual report that tedana made, in the order of TEDANA_FIGURES
-    assert result.outputs.figure_descs == ['carpetOptcom', 'carpetDenoised', 'adaptiveMask']
+    # (its carpet plots are replaced by fMRIPrep's)
+    assert result.outputs.figure_descs == ['adaptiveMask', 't2starMap']
     assert result.outputs.figures == [
         str(tmp_path / 'tedana' / 'figures' / f'{name}.svg')
-        for name in ('carpet_optcom', 'carpet_denoised', 'adaptive_mask')
+        for name in ('adaptive_mask', 't2star_brain')
     ]
 
 
@@ -321,3 +324,59 @@ def test_denoise_timeseries_matches_tedana():
         np.abs(centered @ (aggr - aggr.mean(0))).sum()
         < np.abs(centered @ (nonaggr - nonaggr.mean(0))).sum()
     )
+
+
+def test_tedana_component_reportlets(tmp_path):
+    """tedana's components are plotted as fMRIPost-AROMA's, and their kappa and rho."""
+    import nibabel as nb
+    import numpy as np
+    import pandas as pd
+
+    from fmripost_tedana.interfaces.tedana import KappaRhoRPT, TedanaComponentsRPT
+
+    rng = np.random.default_rng(0)
+    affine = np.diag([3.0, 3.0, 3.0, 1.0])
+    bold = nb.Nifti1Image(rng.standard_normal((6, 6, 6, 20)).astype(np.float32), affine)
+    bold.header.set_zooms((3.0, 3.0, 3.0, 2.0))
+    bold.to_filename(tmp_path / 'optcom.nii.gz')
+    nb.Nifti1Image(rng.standard_normal((6, 6, 6, 3)).astype(np.float32), affine).to_filename(
+        tmp_path / 'zmaps.nii.gz',
+    )
+    nb.Nifti1Image(np.ones((6, 6, 6), dtype=np.uint8), affine).to_filename(
+        tmp_path / 'mask.nii.gz',
+    )
+    columns = ['ICA_00', 'ICA_01', 'ICA_02']
+    pd.DataFrame(rng.standard_normal((20, 3)), columns=columns).to_csv(
+        tmp_path / 'mixing.tsv',
+        sep='\t',
+        index=False,
+    )
+    pd.DataFrame(
+        {
+            'Component': columns,
+            'kappa': [80.0, 20.0, 15.0],
+            'rho': [10.0, 40.0, 12.0],
+            'variance explained': [30.0, 50.0, 20.0],
+            'classification': ['accepted', 'rejected', 'accepted'],
+        },
+    ).to_csv(tmp_path / 'metrics.tsv', sep='\t', index=False)
+
+    result = TedanaComponentsRPT(
+        in_file=str(tmp_path / 'optcom.nii.gz'),
+        zmaps=str(tmp_path / 'zmaps.nii.gz'),
+        mixing=str(tmp_path / 'mixing.tsv'),
+        metrics=str(tmp_path / 'metrics.tsv'),
+        report_mask=str(tmp_path / 'mask.nii.gz'),
+        compress_report=False,
+    ).run(cwd=tmp_path)
+    svg = Path(result.outputs.out_report).read_text()
+    # The rejected component (C2) is marked as noise
+    assert 'noise' in svg
+    melodic_dir = tmp_path / 'melodic'
+    assert (melodic_dir / 'noise_components.csv').read_text() == '2\n'
+    assert np.loadtxt(melodic_dir / 'melodic_FTmix').shape == (10, 3)
+
+    result = KappaRhoRPT(metrics=str(tmp_path / 'metrics.tsv')).run(cwd=tmp_path)
+    svg = Path(result.outputs.out_report).read_text()
+    assert 'Accepted (2)' in svg
+    assert 'Rejected (1)' in svg

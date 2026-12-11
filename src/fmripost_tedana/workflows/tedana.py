@@ -23,6 +23,7 @@
 """Workflows to denoise multi-echo BOLD data with tedana.
 
 .. autofunction:: init_tedana_wf
+.. autofunction:: init_carpetplot_wf
 
 """
 
@@ -112,7 +113,8 @@ def init_tedana_wf(
     mem_gb : :obj:`float`
         Memory that tedana is expected to need, in GB.
     native_outputs : :obj:`bool`
-        Whether to write tedana's images, and the denoised series, in the native BOLD space.
+        Whether to write tedana's images, and the denoised series, in the native BOLD space
+        (the denoised series are computed for the carpet plots either way).
         Its tables (the ICA mixing matrix and the component metrics) are always written.
     name : :obj:`str`
         Name of the workflow.
@@ -135,6 +137,9 @@ def init_tedana_wf(
     ica_mixing, metrics
         The ICA mixing matrix, and the metrics and classification of the components,
         to denoise the data in other spaces.
+    <method>Denoised
+        The optimally combined series, denoised with each method of ``--denoising-method``
+        (see :func:`denoised_outputs`), in the native BOLD space.
     """
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
     from tedana import __version__ as tedana_version
@@ -142,7 +147,9 @@ def init_tedana_wf(
     from fmripost_tedana.interfaces.bids import DerivativesDataSink
     from fmripost_tedana.interfaces.tedana import (
         CopyTedanaReport,
+        KappaRhoRPT,
         Tedana,
+        TedanaComponentsRPT,
         TedanaDenoise,
         TedanaMethods,
         TedanaSummary,
@@ -192,7 +199,9 @@ are in the run's section of this report.
         name='inputnode',
     )
     outputnode = pe.Node(
-        niu.IdentityInterface(fields=['optcom', 't2star', 's0', 'ica_mixing', 'metrics']),
+        niu.IdentityInterface(
+            fields=['optcom', 't2star', 's0', 'ica_mixing', 'metrics', *dict(denoised_outputs())],
+        ),
         name='outputnode',
     )
 
@@ -252,21 +261,11 @@ are in the run's section of this report.
 
     # The rejected components are removed from the optimally combined data with each
     # method, in the native BOLD space (other spaces are denoised in their own workflows)
-    methods = zip(denoising_methods(), denoised_outputs(), strict=True) if native_outputs else ()
-    for method, (output, entities) in methods:
+    for method, (output, entities) in zip(denoising_methods(), denoised_outputs(), strict=True):
         denoise = pe.Node(
             TedanaDenoise(method=method),
             name=f'denoise_{method}',
             mem_gb=mem_gb,
-        )
-        ds_denoised = pe.Node(
-            DerivativesDataSink(
-                base_directory=config.execution.output_dir,
-                source_file=bold_file,
-                **entities,
-            ),
-            name=f'ds_{output}',
-            run_without_submitting=True,
         )
         workflow.connect([
             (tedana, denoise, [
@@ -275,8 +274,19 @@ are in the run's section of this report.
                 ('ica_mixing', 'mixing'),
                 ('metrics', 'metrics'),
             ]),
-            (denoise, ds_denoised, [('denoised_file', 'in_file')]),
+            (denoise, outputnode, [('denoised_file', output)]),
         ])  # fmt:skip
+        if native_outputs:
+            ds_denoised = pe.Node(
+                DerivativesDataSink(
+                    base_directory=config.execution.output_dir,
+                    source_file=bold_file,
+                    **entities,
+                ),
+                name=f'ds_{output}',
+                run_without_submitting=True,
+            )
+            workflow.connect([(denoise, ds_denoised, [('denoised_file', 'in_file')])])
 
     # tedana's own report, with its figures and its description of the methods
     copy_report = pe.Node(
@@ -306,6 +316,34 @@ are in the run's section of this report.
             ('references', 'references'),
         ]),
     ])  # fmt:skip
+
+    # The components, as fMRIPost-AROMA plots its own, and their kappa and rho
+    components_rpt = pe.Node(TedanaComponentsRPT(), name='components_rpt', mem_gb=mem_gb)
+    kappa_rho_rpt = pe.Node(KappaRhoRPT(), name='kappa_rho_rpt')
+    workflow.connect([
+        (inputnode, components_rpt, [('bold_mask', 'report_mask')]),
+        (tedana, components_rpt, [
+            ('optcom', 'in_file'),
+            ('ica_zmaps', 'zmaps'),
+            ('ica_mixing', 'mixing'),
+            ('metrics', 'metrics'),
+        ]),
+        (tedana, kappa_rho_rpt, [('metrics', 'metrics')]),
+    ])  # fmt:skip
+    for reportlet, desc in ((components_rpt, 'tedanaComponents'), (kappa_rho_rpt, 'kappaRho')):
+        ds_reportlet = pe.Node(
+            DerivativesDataSink(
+                base_directory=config.execution.output_dir,
+                source_file=bold_file,
+                datatype='figures',
+                desc=desc,
+                suffix='bold',
+                extension='.svg',
+            ),
+            name=f'ds_report_{reportlet.name}',
+            run_without_submitting=True,
+        )
+        workflow.connect([(reportlet, ds_reportlet, [('out_report', 'in_file')])])
 
     for reportlet, desc in ((summary, 'tedana'), (methods, 'tedanaMethods')):
         ds_reportlet = pe.Node(
@@ -343,6 +381,238 @@ are in the run's section of this report.
     ])  # fmt:skip
 
     return workflow
+
+
+def init_carpetplot_wf(
+    *,
+    bold_file: str,
+    series: tuple[str, ...],
+    metadata: dict,
+    skip_vols: int,
+    segmentation: str,
+    mem_gb: float,
+    name: str = 'carpetplot_wf',
+):
+    """Plot tedana's BOLD series with fMRIPrep's carpet plots, in the native BOLD space.
+
+    The plots are those of fMRIPrep and fMRIPost-AROMA (``FMRISummary``): the head motion
+    and framewise displacement from fMRIPrep's confounds, over a carpet plot of the
+    voxels, grouped by tissue.
+
+    Workflow Graph
+        .. workflow::
+            :graph2use: orig
+            :simple_form: yes
+
+            from fmripost_tedana.utils.docs import mock_config
+            from fmripost_tedana.workflows.tedana import init_carpetplot_wf
+
+            with mock_config():
+                wf = init_carpetplot_wf(
+                    bold_file='sub-01_task-rest_bold.nii.gz',
+                    series=('optcom', 'nonaggrDenoised'),
+                    metadata={'RepetitionTime': 2.0},
+                    skip_vols=0,
+                    segmentation='template',
+                    mem_gb=1,
+                )
+
+    Parameters
+    ----------
+    bold_file : :obj:`str`
+        The name the reportlets are based on.
+    series : :obj:`tuple` of :obj:`str`
+        Names of the BOLD series to plot, each an input of the workflow, and the
+        ``desc`` of its carpet plot (``<series>Carpetplot``).
+    metadata : :obj:`dict`
+        Metadata of the BOLD series.
+    skip_vols : :obj:`int`
+        Number of non-steady-state volumes, which tedana removed from its outputs,
+        and which are removed from the confounds.
+    segmentation : {'template', 'dseg'}
+        Where the voxels' tissues come from: fMRIPrep's carpet-plot parcellation of
+        MNI152NLin2009cAsym (``template``; cortical and deep gray matter, white matter and
+        CSF, and cerebellum), or the anatomical segmentation (``dseg``; gray matter, and
+        white matter and CSF).
+
+    Inputs
+    ------
+    <series>
+        BOLD series in the native BOLD space.
+    bold_mask
+        Brain mask in the native BOLD space.
+    confounds_file
+        fMRIPrep's confounds.
+    boldref2anat_xfm
+        fMRIPrep's transform from the BOLD reference to the anatomical space.
+    std2anat_xfm
+        fMRIPrep's transform from MNI152NLin2009cAsym to the anatomical space
+        (``template`` segmentation).
+    anat_dseg
+        fMRIPrep's anatomical segmentation (``dseg`` segmentation).
+    """
+    from fmriprep.interfaces.confounds import FMRISummary
+    from niworkflows.engine.workflows import LiterateWorkflow as Workflow
+    from niworkflows.interfaces.fixes import FixHeaderApplyTransforms as ApplyTransforms
+    from templateflow.api import get as get_template
+
+    from fmripost_tedana.interfaces.bids import DerivativesDataSink
+
+    workflow = Workflow(name=name)
+    inputnode = pe.Node(
+        niu.IdentityInterface(
+            fields=[
+                *series,
+                'bold_mask',
+                'confounds_file',
+                'boldref2anat_xfm',
+                'std2anat_xfm',
+                'anat_dseg',
+            ],
+        ),
+        name='inputnode',
+    )
+
+    # The tissues, on the grid of the BOLD series (ANTs takes target-to-source order)
+    resample_segmentation = pe.Node(
+        ApplyTransforms(
+            dimension=3,
+            interpolation='MultiLabel',
+            args='-u int',
+        ),
+        name='resample_segmentation',
+        mem_gb=1,
+    )
+    workflow.connect([
+        (inputnode, resample_segmentation, [('bold_mask', 'reference_image')]),
+    ])  # fmt:skip
+    if segmentation == 'template':
+        resample_segmentation.inputs.input_image = str(
+            get_template(
+                'MNI152NLin2009cAsym',
+                resolution=1,
+                desc='carpet',
+                suffix='dseg',
+                extension=['.nii', '.nii.gz'],
+            ),
+        )
+        resample_segmentation.inputs.invert_transform_flags = [True, False]
+        merge_xfms = pe.Node(niu.Merge(2), name='merge_xfms', run_without_submitting=True)
+        workflow.connect([
+            (inputnode, merge_xfms, [
+                ('boldref2anat_xfm', 'in1'),
+                ('std2anat_xfm', 'in2'),
+            ]),
+            (merge_xfms, resample_segmentation, [('out', 'transforms')]),
+        ])  # fmt:skip
+    else:
+        resample_segmentation.inputs.invert_transform_flags = [True]
+        workflow.connect([
+            (inputnode, resample_segmentation, [
+                ('anat_dseg', 'input_image'),
+                ('boldref2anat_xfm', 'transforms'),
+            ]),
+        ])  # fmt:skip
+
+    parcels = pe.Node(
+        niu.Function(function=_carpet_parcellation),
+        name='parcels',
+    )
+    parcels.inputs.source = segmentation
+
+    # tedana removed the non-steady-state volumes from its outputs
+    confounds = pe.Node(
+        niu.Function(function=_drop_volumes),
+        name='confounds',
+    )
+    confounds.inputs.skip_vols = skip_vols
+    workflow.connect([
+        (inputnode, confounds, [('confounds_file', 'confounds_file')]),
+        (resample_segmentation, parcels, [('output_image', 'segmentation')]),
+    ])  # fmt:skip
+
+    for bold_series in series:
+        carpetplot = pe.Node(
+            FMRISummary(
+                tr=metadata['RepetitionTime'],
+                confounds_list=[
+                    ('trans_x', 'mm', 'x'),
+                    ('trans_y', 'mm', 'y'),
+                    ('trans_z', 'mm', 'z'),
+                    # fMRIPrep's rotations are in radians, and are plotted as they are
+                    ('rot_x', 'rad', 'pitch'),
+                    ('rot_y', 'rad', 'roll'),
+                    ('rot_z', 'rad', 'yaw'),
+                    ('framewise_displacement', 'mm', 'FD'),
+                ],
+            ),
+            name=f'carpetplot_{bold_series}',
+            mem_gb=mem_gb,
+        )
+        ds_carpetplot = pe.Node(
+            DerivativesDataSink(
+                base_directory=config.execution.output_dir,
+                source_file=bold_file,
+                datatype='figures',
+                desc=f'{bold_series}Carpetplot',
+                suffix='bold',
+                extension='.svg',
+            ),
+            name=f'ds_report_{bold_series}_carpetplot',
+            run_without_submitting=True,
+        )
+        workflow.connect([
+            (inputnode, carpetplot, [(bold_series, 'in_nifti')]),
+            (confounds, carpetplot, [('out', 'confounds_file')]),
+            (parcels, carpetplot, [('out', 'in_segm')]),
+            (carpetplot, ds_carpetplot, [('out_file', 'in_file')]),
+        ])  # fmt:skip
+
+    return workflow
+
+
+def _carpet_parcellation(segmentation, source):
+    """Label the tissues of the carpet plot, as fMRIPrep's ``FMRISummary`` groups them.
+
+    Labels: 1, cortical gray matter; 2, deep gray matter; 3, white matter and CSF;
+    5, cerebellum. fMRIPrep's deep white matter and CSF (4) and crown (6) masks are not
+    in its derivatives. The anatomical segmentation (``dseg``) only distinguishes gray
+    matter (1) from white matter and CSF (3).
+    """
+    from pathlib import Path
+
+    import nibabel as nb
+    import numpy as np
+
+    img = nb.load(segmentation)
+    lut = np.zeros((256,), dtype='uint8')
+    if source == 'template':
+        lut[100:201] = 1  # Cortical GM
+        lut[30:99] = 2  # Deep GM
+        lut[1:11] = 3  # WM+CSF
+        lut[255] = 5  # Cerebellum
+    else:
+        lut[1] = 1  # GM
+        lut[2:4] = 3  # WM and CSF
+
+    seg = lut[np.clip(np.asanyarray(img.dataobj).astype(np.int64), 0, 255)]
+    out_img = img.__class__(seg.astype('uint8'), img.affine, img.header)
+    out_img.set_data_dtype('uint8')
+    out_file = Path('segments.nii.gz').absolute()
+    out_img.to_filename(out_file)
+    return str(out_file)
+
+
+def _drop_volumes(confounds_file, skip_vols):
+    """Remove the first ``skip_vols`` rows of a confounds file."""
+    from pathlib import Path
+
+    import pandas as pd
+
+    confounds = pd.read_table(confounds_file)
+    out_file = Path('confounds.tsv').absolute()
+    confounds.iloc[skip_vols:].to_csv(out_file, sep='\t', index=False, na_rep='n/a')
+    return str(out_file)
 
 
 def _denoising_desc():
