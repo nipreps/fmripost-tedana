@@ -2,15 +2,15 @@ name: Publish Docker image
 
 on:
   push:
-    branches: [ignore]
-  # release:
-  #   types: [published]
-  # workflow_dispatch:
-  #   inputs:
-  #     tag:
-  #       description: Existing release tag to build and push (e.g., 26.0.0rc1)
-  #       required: true
-  #       type: string
+    branches: [main]
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to build and push (e.g., 26.0.0rc1)
+        required: true
+        type: string
 
 permissions:
   contents: read
