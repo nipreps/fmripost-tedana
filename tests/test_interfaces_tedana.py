@@ -1,0 +1,378 @@
+"""Tests for fmripost_tedana.interfaces.tedana."""
+
+from pathlib import Path
+
+import pandas as pd
+
+from fmripost_tedana.interfaces.tedana import TedanaSummary
+
+
+def test_tedana_summary(tmp_path):
+    metrics = tmp_path / 'desc-tedana_metrics.tsv'
+    pd.DataFrame(
+        {
+            'Component': ['ICA_00', 'ICA_01', 'ICA_02'],
+            'classification': ['accepted', 'rejected', 'accepted'],
+            'variance explained': [30.0, 12.5, 20.0],
+        },
+    ).to_csv(metrics, sep='\t', index=False)
+
+    summary = TedanaSummary(metrics=str(metrics), echo_times=[0.0118, 0.0284], dummy_scans=3)
+    result = summary.run(cwd=tmp_path)
+    report = open(result.outputs.out_report).read()
+
+    assert 'Echo times: 11.8, 28.4 ms' in report
+    assert 'Non-steady-state volumes removed: 3' in report
+    assert 'ICA components: 3' in report
+    assert 'Accepted: 2 components, 50.0% of the variance' in report
+    assert 'Rejected: 1 component, 12.5% of the variance' in report
+
+
+def test_tedana_outputs(tmp_path, monkeypatch):
+    """Tedana finds its outputs through tedana's registry and limits tedana's threads."""
+    import json
+
+    import tedana.workflows
+    from threadpoolctl import threadpool_info
+
+    from fmripost_tedana.interfaces.tedana import TEDANA_OUTPUTS, Tedana
+
+    echo_files = []
+    for echo in (1, 2, 3):
+        echo_file = tmp_path / f'echo-{echo}_bold.nii.gz'
+        echo_file.touch()
+        echo_files.append(str(echo_file))
+
+    calls = []
+
+    def fake_tedana_workflow(**kwargs):
+        calls.append({**kwargs, 'threads': [pool['num_threads'] for pool in threadpool_info()]})
+        out_dir = kwargs['out_dir']
+        (tmp_path / 'tedana').mkdir(exist_ok=True)
+        registry = {}
+        for description in TEDANA_OUTPUTS.values():
+            fname = description.replace(' ', '_') + '.out'
+            (tmp_path / 'tedana' / fname).touch()
+            registry[description] = fname
+
+        (tmp_path / 'tedana' / 'desc-tedana_registry.json').write_text(json.dumps(registry))
+        for fname in ('tedana_report.html', 'report.txt', 'references.bib'):
+            (tmp_path / 'tedana' / fname).touch()
+
+        (tmp_path / 'tedana' / 'figures').mkdir()
+        # tedana makes some figures only with some options (e.g., no S0 map here)
+        for name in ('carpet_optcom', 'adaptive_mask', 't2star_brain', 'comp_000'):
+            (tmp_path / 'tedana' / 'figures' / f'{name}.svg').touch()
+
+        assert out_dir == str(tmp_path / 'tedana')
+
+    monkeypatch.setattr(tedana.workflows, 'tedana_workflow', fake_tedana_workflow)
+
+    result = Tedana(
+        in_files=echo_files,
+        echo_times=[0.015, 0.03, 0.045],
+        dummy_scans=2,
+        tedpca=0.95,
+        n_threads=1,
+    ).run(cwd=tmp_path)
+
+    (call,) = calls
+    assert call['data'] == echo_files
+    assert call['tes'] == [0.015, 0.03, 0.045]
+    assert call['dummy_scans'] == 2
+    assert call['tedpca'] == 0.95
+    assert call['mask'] is None
+    assert all(threads == 1 for threads in call['threads'])
+    assert result.outputs.denoised == str(tmp_path / 'tedana' / 'denoised_ts_img.out')
+    assert result.outputs.report_txt == str(tmp_path / 'tedana' / 'report.txt')
+    assert result.outputs.references == str(tmp_path / 'tedana' / 'references.bib')
+    # The figures of the visual report that tedana made, in the order of TEDANA_FIGURES
+    # (its carpet plots are replaced by fMRIPrep's)
+    assert result.outputs.figure_descs == ['adaptiveMask', 't2starMap']
+    assert result.outputs.figures == [
+        str(tmp_path / 'tedana' / 'figures' / f'{name}.svg')
+        for name in ('adaptive_mask', 't2star_brain')
+    ]
+
+
+def test_tedana_summary_links_report(tmp_path):
+    from fmripost_tedana.interfaces.tedana import TedanaSummary
+
+    metrics = tmp_path / 'desc-tedana_metrics.tsv'
+    pd.DataFrame(
+        {
+            'Component': ['ICA_00'],
+            'classification': ['accepted'],
+            'variance explained': [30.0],
+        },
+    ).to_csv(metrics, sep='\t', index=False)
+
+    result = TedanaSummary(
+        metrics=str(metrics),
+        echo_times=[0.0118, 0.0284],
+        report_link='sub-01/figures/sub-01_task-rest_tedana/tedana_report.html',
+    ).run(cwd=tmp_path)
+    report = open(result.outputs.out_report).read()
+
+    assert '<a href="sub-01/figures/sub-01_task-rest_tedana/tedana_report.html"' in report
+
+
+def test_tedana_methods(tmp_path):
+    """tedana's methods are shown with their citations formatted, and HTML escaped."""
+    from fmripost_tedana.interfaces.tedana import TedanaMethods
+
+    report_txt = tmp_path / 'report.txt'
+    report_txt.write_text(
+        'TE-dependence analysis was performed \\citep{kundu2012,dupre2021}.\n\n'
+        'Components with p < 0.05 were kept.',
+    )
+    references = tmp_path / 'references.bib'
+    references.write_text(
+        '@article{kundu2012,\n'
+        '  author = {Kundu, Prantik and Inati, Souheil J},\n'
+        '  title = {Differentiating BOLD and non-BOLD signals},\n'
+        '  journal = {Neuroimage},\n'
+        '  year = {2012}\n'
+        '}\n'
+        '@article{dupre2021,\n'
+        '  author = {DuPre, Elizabeth and Salo, Taylor},\n'
+        '  title = {TE-dependent analysis of multi-echo fMRI with tedana},\n'
+        '  journal = {Journal of Open Source Software},\n'
+        '  year = {2021}\n'
+        '}\n',
+    )
+
+    result = TedanaMethods(
+        report_txt=str(report_txt),
+        references=str(references),
+    ).run(cwd=tmp_path)
+    report = open(result.outputs.out_report).read()
+
+    assert '(Kundu et al. 2012, DuPre et al. 2021)' in report
+    assert 'citep' not in report
+    assert '<p>Components with p &lt; 0.05 were kept.</p>' in report
+    assert 'Differentiating bold and non-bold signals' in report
+
+
+def test_copy_tedana_report(tmp_path):
+    """tedana's report is copied with its figures, next to the run's reportlets."""
+    from fmripost_tedana.interfaces.tedana import CopyTedanaReport
+
+    out_dir = tmp_path / 'tedana'
+    (out_dir / 'figures').mkdir(parents=True)
+    for fname in ('tedana_report.html', 'report.txt', 'references.bib', 'desc-optcom_bold.nii.gz'):
+        (out_dir / fname).write_text(fname)
+
+    (out_dir / 'figures' / 'comp_000.png').write_text('png')
+    output_dir = tmp_path / 'out'
+    output_dir.mkdir()
+
+    result = CopyTedanaReport(
+        out_dir=str(out_dir),
+        output_dir=str(output_dir),
+        source_file='/data/sub-01_ses-1_task-rest_run-1_part-mag_bold.nii.gz',
+    ).run(cwd=tmp_path)
+
+    report_dir = (
+        output_dir
+        / 'sub-01'
+        / 'ses-1'
+        / 'figures'
+        / 'sub-01_ses-1_task-rest_run-1_part-mag_tedana'
+    )
+    assert result.outputs.report_dir == str(report_dir)
+    assert result.outputs.report_link == (
+        'sub-01/ses-1/figures/sub-01_ses-1_task-rest_run-1_part-mag_tedana/tedana_report.html'
+    )
+    assert sorted(p.relative_to(report_dir).as_posix() for p in report_dir.rglob('*')) == [
+        'figures',
+        'figures/comp_000.png',
+        'references.bib',
+        'report.txt',
+        'tedana_report.html',
+    ]
+
+
+def test_tedana_denoise(tmp_path):
+    """Denoising drops the non-steady-state volumes, and stays within the mask."""
+    import nibabel as nb
+    import numpy as np
+    import pandas as pd
+
+    from fmripost_tedana.interfaces.tedana import TedanaDenoise, denoise_timeseries
+
+    rng = np.random.default_rng(0)
+    n_vols, skip_vols = 40, 2
+    mixing = rng.standard_normal((n_vols, 3))
+    data = rng.standard_normal((2, 2, 2, n_vols + skip_vols)) + 100
+    mask = np.ones((2, 2, 2), dtype=np.uint8)
+    mask[0, 0, 0] = 0
+    nb.Nifti1Image(data, np.eye(4)).to_filename(tmp_path / 'bold.nii.gz')
+    nb.Nifti1Image(mask, np.eye(4)).to_filename(tmp_path / 'mask.nii.gz')
+    columns = ['ICA_00', 'ICA_01', 'ICA_02']
+    pd.DataFrame(mixing, columns=columns).to_csv(tmp_path / 'mixing.tsv', sep='\t', index=False)
+    # The metrics are not in the order of the mixing matrix
+    pd.DataFrame(
+        {'Component': columns[::-1], 'classification': ['rejected', 'accepted', 'rejected']},
+    ).to_csv(tmp_path / 'metrics.tsv', sep='\t', index=False)
+
+    result = TedanaDenoise(
+        method='aggr',
+        bold_file=str(tmp_path / 'bold.nii.gz'),
+        mask_file=str(tmp_path / 'mask.nii.gz'),
+        mixing=str(tmp_path / 'mixing.tsv'),
+        metrics=str(tmp_path / 'metrics.tsv'),
+        skip_vols=skip_vols,
+    ).run(cwd=tmp_path)
+
+    denoised = nb.load(result.outputs.denoised_file).get_fdata()
+    assert denoised.shape == (2, 2, 2, n_vols)
+    assert np.all(denoised[0, 0, 0] == 0)
+    expected = denoise_timeseries(
+        data[mask > 0][:, skip_vols:].T,
+        mixing,
+        rejected=np.array([True, False, True]),
+        accepted=np.array([False, True, False]),
+        method='aggr',
+    ).T
+    assert np.allclose(denoised[mask > 0], expected, atol=1e-4)
+
+
+def test_tedana_denoise_volume_mismatch(tmp_path):
+    import nibabel as nb
+    import numpy as np
+    import pandas as pd
+    import pytest
+
+    from fmripost_tedana.interfaces.tedana import TedanaDenoise
+
+    nb.Nifti1Image(np.ones((2, 2, 2, 5)), np.eye(4)).to_filename(tmp_path / 'bold.nii.gz')
+    nb.Nifti1Image(np.ones((2, 2, 2), dtype=np.uint8), np.eye(4)).to_filename(
+        tmp_path / 'mask.nii.gz',
+    )
+    pd.DataFrame({'ICA_00': np.arange(4.0)}).to_csv(tmp_path / 'mixing.tsv', sep='\t', index=False)
+    pd.DataFrame({'Component': ['ICA_00'], 'classification': ['rejected']}).to_csv(
+        tmp_path / 'metrics.tsv',
+        sep='\t',
+        index=False,
+    )
+    with pytest.raises(ValueError, match='5 volumes after the 0 non-steady-state'):
+        TedanaDenoise(
+            method='nonaggr',
+            bold_file=str(tmp_path / 'bold.nii.gz'),
+            mask_file=str(tmp_path / 'mask.nii.gz'),
+            mixing=str(tmp_path / 'mixing.tsv'),
+            metrics=str(tmp_path / 'metrics.tsv'),
+        ).run(cwd=tmp_path)
+
+
+def test_denoise_timeseries_matches_tedana():
+    """nonaggr is tedana's denoising, and orthaggr tedana's with --tedort."""
+    import numpy as np
+    import pandas as pd
+    from tedana.io import denoise_ts
+
+    from fmripost_tedana.interfaces.tedana import denoise_timeseries
+
+    rng = np.random.default_rng(1)
+    n_vols, n_voxels = 60, 50
+    mixing = rng.standard_normal((n_vols, 4))
+    mixing[:, 3] += mixing[:, 0]  # a rejected component that shares variance
+    data = 100 + rng.standard_normal((n_voxels, 4)) @ mixing.T
+    data += 0.1 * rng.standard_normal(data.shape)
+    classification = ['accepted', 'accepted', 'rejected', 'rejected']
+    component_table = pd.DataFrame({'classification': classification})
+    accepted = np.array([c == 'accepted' for c in classification])
+    rejected = ~accepted
+    mask = np.ones(n_voxels, dtype=bool)
+
+    expected = denoise_ts(data, mixing, mask, component_table)[0]
+    denoised = denoise_timeseries(
+        data.T,
+        mixing,
+        rejected=rejected,
+        accepted=accepted,
+        method='nonaggr',
+    )
+    assert np.allclose(denoised.T, expected)
+
+    # tedana --tedort orthogonalizes the rejected components, then denoises as usual
+    orthogonalized = mixing.copy()
+    betas = np.linalg.lstsq(mixing[:, accepted], mixing[:, rejected], rcond=None)[0]
+    orthogonalized[:, rejected] -= mixing[:, accepted] @ betas
+    expected = denoise_ts(data, orthogonalized, mask, component_table)[0]
+    denoised = denoise_timeseries(
+        data.T,
+        mixing,
+        rejected=rejected,
+        accepted=accepted,
+        method='orthaggr',
+    )
+    assert np.allclose(denoised.T, expected)
+
+    # aggr removes more of the signal of the accepted component the rejected one shares
+    aggr = denoise_timeseries(data.T, mixing, rejected=rejected, accepted=accepted, method='aggr')
+    nonaggr = denoise_timeseries(
+        data.T,
+        mixing,
+        rejected=rejected,
+        accepted=accepted,
+        method='nonaggr',
+    )
+    centered = mixing[:, 0] - mixing[:, 0].mean()
+    assert (
+        np.abs(centered @ (aggr - aggr.mean(0))).sum()
+        < np.abs(centered @ (nonaggr - nonaggr.mean(0))).sum()
+    )
+
+
+def test_tedana_component_reportlets(tmp_path):
+    """tedana's components are plotted as fMRIPost-AROMA's, and their kappa and rho."""
+    import nibabel as nb
+    import numpy as np
+    import pandas as pd
+
+    from fmripost_tedana.interfaces.tedana import KappaRhoRPT, TedanaComponentsRPT
+
+    rng = np.random.default_rng(0)
+    affine = np.diag([3.0, 3.0, 3.0, 1.0])
+    bold = nb.Nifti1Image(rng.standard_normal((6, 6, 6, 20)).astype(np.float32), affine)
+    bold.header.set_zooms((3.0, 3.0, 3.0, 2.0))
+    bold.to_filename(tmp_path / 'optcom.nii.gz')
+    nb.Nifti1Image(rng.standard_normal((6, 6, 6, 3)).astype(np.float32), affine).to_filename(
+        tmp_path / 'zmaps.nii.gz',
+    )
+    nb.Nifti1Image(np.ones((6, 6, 6), dtype=np.uint8), affine).to_filename(
+        tmp_path / 'mask.nii.gz',
+    )
+    columns = ['ICA_00', 'ICA_01', 'ICA_02']
+    pd.DataFrame(rng.standard_normal((20, 3)), columns=columns).to_csv(
+        tmp_path / 'mixing.tsv',
+        sep='\t',
+        index=False,
+    )
+    pd.DataFrame(
+        {
+            'Component': columns,
+            'kappa': [80.0, 20.0, 15.0],
+            'rho': [10.0, 40.0, 12.0],
+            'variance explained': [30.0, 50.0, 20.0],
+            'classification': ['accepted', 'rejected', 'accepted'],
+        },
+    ).to_csv(tmp_path / 'metrics.tsv', sep='\t', index=False)
+
+    result = TedanaComponentsRPT(
+        in_file=str(tmp_path / 'optcom.nii.gz'),
+        zmaps=str(tmp_path / 'zmaps.nii.gz'),
+        mixing=str(tmp_path / 'mixing.tsv'),
+        metrics=str(tmp_path / 'metrics.tsv'),
+        report_mask=str(tmp_path / 'mask.nii.gz'),
+    ).run(cwd=tmp_path)
+    svg = Path(result.outputs.out_report).read_text()
+    # Only the rejected component (C2) is marked
+    assert svg.count('[rejected]') == 1
+
+    result = KappaRhoRPT(metrics=str(tmp_path / 'metrics.tsv')).run(cwd=tmp_path)
+    svg = Path(result.outputs.out_report).read_text()
+    assert 'Accepted (2)' in svg
+    assert 'Rejected (1)' in svg

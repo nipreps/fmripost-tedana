@@ -1,4 +1,4 @@
-node: $Format:%H$
-node-date: $Format:%cI$
-describe-name: $Format:%(describe:tags=true,match=*[0-9]*)$
-ref-names: $Format:%D$
+node: b33dc140bb1d9b41a6ebb49003a2c9483c330f2f
+node-date: 2026-12-10T11:03:06-05:00
+describe-name: 
+ref-names: template/move-tests

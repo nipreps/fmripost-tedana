@@ -35,3 +35,5 @@ Workflows
 ---------
 
 .. automodule:: fmripost_tedana.workflows.base
+.. automodule:: fmripost_tedana.workflows.tedana
+.. automodule:: fmripost_tedana.workflows.resampling

@@ -1,0 +1,60 @@
+#!/usr/bin/env python
+"""
+Standalone script to facilitate caching of required TemplateFlow templates.
+
+The Docker image runs this script in a separate build stage and copies the
+resulting TemplateFlow directory into the final image.
+Only templates that (nearly) every run uses belong here:
+anything else is downloaded at run time, when it is needed.
+Tools derived from fMRIPost-tedana should list the templates their workflows use.
+
+To download and view how to use this script, run the following commands inside a terminal:
+1. wget https://raw.githubusercontent.com/nipreps/fmripost-tedana/main/scripts/fetch_templates.py
+2. python fetch_templates.py -h
+"""
+
+import argparse
+import os
+
+
+def fetch_MNI6():
+    """
+    Expected templates:
+
+    tpl-MNI152NLin6Asym/tpl-MNI152NLin6Asym_res-02_T1w.nii.gz
+    tpl-MNI152NLin6Asym/tpl-MNI152NLin6Asym_res-02_desc-brain_T1w.nii.gz
+    tpl-MNI152NLin6Asym/tpl-MNI152NLin6Asym_res-02_desc-brain_mask.nii.gz
+    """
+    template = 'MNI152NLin6Asym'
+
+    # The space of the preprocessed BOLD series fMRIPost-tedana collects
+    tf.get(template, resolution=2, desc=None, suffix='T1w')
+    tf.get(template, resolution=2, desc='brain', suffix='T1w')
+    tf.get(template, resolution=2, desc='brain', suffix='mask')
+
+
+def fetch_all():
+    fetch_MNI6()
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(
+        description='Helper script for pre-caching required templates to run fMRIPost-tedana',
+    )
+    parser.add_argument(
+        '--tf-dir',
+        type=os.path.abspath,
+        help=(
+            'Directory to save templates in. If not provided, templates will be saved to '
+            '`${HOME}/.cache/templateflow`.'
+        ),
+    )
+    opts = parser.parse_args()
+
+    # set envvar (if necessary) prior to templateflow import
+    if opts.tf_dir is not None:
+        os.environ['TEMPLATEFLOW_HOME'] = opts.tf_dir
+
+    import templateflow.api as tf
+
+    fetch_all()

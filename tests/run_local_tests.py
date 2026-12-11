@@ -61,7 +61,7 @@ def run_command(command, env=None):
     """Run a given shell command with certain environment variables set.
 
     Keep this out of the real fmripost_tedana code so that devs don't need
-    to install fMRIPost-template to run tests.
+    to install fMRIPost-tedana to run tests.
     """
     merged_env = os.environ
     if env:
