@@ -22,12 +22,10 @@
 #
 """Tests for the selection of BOLD runs and of their derivatives."""
 
-import json
-
 import pytest
 
 from fmripost_tedana import config
-from fmripost_tedana.utils.bids import collect_derivatives, run_entities
+from fmripost_tedana.utils.collect import run_entities
 from fmripost_tedana.workflows.base import bold_filters
 
 
@@ -96,70 +94,3 @@ def test_run_entities_subject_from_filters():
 def test_run_entities_no_subject():
     with pytest.raises(ValueError, match='Cannot determine the subject'):
         run_entities('task-rest_bold.nii.gz')
-
-
-def _layout(root):
-    """Index a derivatives dataset as fMRIPost-tedana does for its input dataset."""
-    from bids.layout import BIDSLayout
-
-    return BIDSLayout(root, config=['bids', 'derivatives'], validate=False)
-
-
-def _touch(path):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text('')
-    return path
-
-
-@pytest.fixture
-def fmriprep_dir(tmp_path):
-    """An fMRIPrep derivatives dataset with two subjects and runs differing by acquisition."""
-    root = tmp_path / 'fmriprep'
-    root.mkdir()
-    (root / 'dataset_description.json').write_text(
-        json.dumps(
-            {
-                'Name': 'fMRIPrep',
-                'BIDSVersion': '1.9.0',
-                'DatasetType': 'derivative',
-                'GeneratedBy': [{'Name': 'fMRIPrep'}],
-            },
-        ),
-    )
-    for sub in ('01', '02'):
-        _touch(root / f'sub-{sub}' / 'anat' / f'sub-{sub}_dseg.nii.gz')
-        for acq in ('', '_acq-mb'):
-            confounds = f'sub-{sub}_task-rest{acq}_desc-confounds_timeseries.tsv'
-            _touch(root / f'sub-{sub}' / 'func' / confounds)
-
-    return root
-
-
-def test_collect_derivatives_no_run_leakage(fmriprep_dir):
-    """A run's derivatives do not include those of a run that only adds an entity."""
-    found = collect_derivatives(
-        raw_dataset=None,
-        derivatives_dataset=_layout(fmriprep_dir),
-        entities=run_entities(
-            fmriprep_dir / 'sub-01' / 'func' / 'sub-01_task-rest_space-MNI152NLin6Asym_res-2_'
-            'desc-preproc_bold.nii.gz'
-        ),
-        fieldmap_id=None,
-        allow_multiple=False,
-    )
-    assert found['bold_confounds'].endswith('sub-01_task-rest_desc-confounds_timeseries.tsv')
-
-
-def test_collect_derivatives_anat_subject(fmriprep_dir):
-    """Anatomical derivatives come from the run's subject only."""
-    found = collect_derivatives(
-        raw_dataset=None,
-        derivatives_dataset=_layout(fmriprep_dir),
-        entities=run_entities(
-            fmriprep_dir / 'sub-02' / 'func' / 'sub-02_task-rest_space-MNI152NLin6Asym_res-2_'
-            'desc-preproc_bold.nii.gz'
-        ),
-        fieldmap_id=None,
-        allow_multiple=False,
-    )
-    assert found['anat_dseg'].endswith('sub-02_dseg.nii.gz')

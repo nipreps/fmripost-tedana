@@ -117,8 +117,9 @@ def test_force(tmp_path):
     """--force takes fMRIPrep's form, with the choices of fMRIPost-tedana."""
     assert _parse(tmp_path).force == []
     assert _parse(tmp_path, '--force', 'resample').force == ['resample']
-    assert _parse(tmp_path, '--force', 'resample', 'fmap-jacobian').force == [
+    assert _parse(tmp_path, '--force', 'resample', 'slicetiming', 'fmap-jacobian').force == [
         'resample',
+        'slicetiming',
         'fmap-jacobian',
     ]
     with pytest.raises(SystemExit):
@@ -145,6 +146,21 @@ def test_ignore(tmp_path):
 )
 def test_slice_time_ref(tmp_path, value, expected):
     assert _parse(tmp_path, '--slice-time-ref', value).slice_time_ref == expected
+
+
+def test_slice_time_ref_default(tmp_path):
+    """As in fMRIPrep, the raw echoes are corrected to the middle of acquisition."""
+    assert _parse(tmp_path).slice_time_ref == 0.5
+
+
+def test_output_defaults(tmp_path):
+    """No CIFTI outputs, and warnings stay warnings, by default."""
+    opts = _parse(tmp_path)
+    assert opts.cifti_output is False
+    assert opts.err_on_warn is False
+    assert _parse(tmp_path, '--cifti-output').cifti_output == '91k'
+    assert _parse(tmp_path, '--cifti-output', '170k').cifti_output == '170k'
+    assert _parse(tmp_path, '--error-on-warnings').err_on_warn is True
 
 
 @pytest.mark.parametrize('value', ['end', '-0.1', '1.5'])
@@ -233,44 +249,6 @@ def test_bids_filter_file_invalid(tmp_path, content):
     filter_file.write_text(content)
     with pytest.raises(SystemExit):
         _parse(tmp_path, '--bids-filter-file', str(filter_file))
-
-
-@pytest.fixture
-def restore_config():
-    """Restore the global config sections that ``parse_args`` modifies.
-
-    Settings that ``parse_args`` checks against the input dataset start from their
-    defaults, since earlier tests (e.g., ``mock_config``) may leave others behind.
-    """
-    from fmripost_tedana import config
-
-    sections = (config.execution, config.workflow, config.nipype, config.seeds)
-    saved = {
-        section: {k: v for k, v in vars(section).items() if not k.startswith('__')}
-        for section in sections
-    }
-    for name, value in (
-        ('participant_label', None),
-        ('task_id', None),
-        ('bids_filters', None),
-        ('derivatives', {}),
-        ('bids_database_dir', None),
-        ('layout', None),
-        ('_layout', None),
-        ('reports_only', False),
-    ):
-        setattr(config.execution, name, value)
-
-    yield config
-    for section, attrs in saved.items():
-        for name in set(vars(section)) - set(attrs):
-            if not name.startswith('__'):
-                delattr(section, name)
-
-        for name, value in attrs.items():
-            setattr(section, name, value)
-
-    config.loggers.init()
 
 
 def test_explicit_dests(tmp_path):

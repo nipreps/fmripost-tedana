@@ -380,11 +380,14 @@ class _TedanaDenoiseInputSpec(BaseInterfaceInputSpec):
         exists=True,
         mandatory=True,
         desc=(
-            "Optimally combined BOLD series: tedana's, or fMRIPrep's in a target space, "
-            'with the non-steady-state volumes'
+            "Optimally combined BOLD series: tedana's, or fMRIPrep's in an output space "
+            '(a NIfTI series, or a CIFTI dense time series), with the non-steady-state volumes'
         ),
     )
-    mask_file = File(exists=True, mandatory=True, desc='Mask of the voxels to denoise')
+    mask_file = File(
+        exists=True,
+        desc='Mask of the voxels to denoise (required for a NIfTI series)',
+    )
     skip_vols = traits.Int(
         0,
         usedefault=True,
@@ -408,8 +411,9 @@ class _TedanaDenoiseOutputSpec(TraitedSpec):
 class TedanaDenoise(SimpleInterface):
     """Remove tedana's rejected ICA components from optimally combined data.
 
-    The data are tedana's optimally combined series in the native BOLD space, or
-    fMRIPrep's (or tedana's, resampled) in a target space.
+    The data are tedana's optimally combined series in the BOLD reference, or
+    fMRIPrep's (or tedana's, resampled) in an output space, or fMRIPrep's CIFTI dense
+    time series, which is denoised at every grayordinate.
     See :func:`denoise_timeseries` for the methods. ``nonaggr`` reproduces tedana's
     denoised series, and ``orthaggr`` its denoised series with ``--tedort``.
     """
@@ -421,9 +425,11 @@ class TedanaDenoise(SimpleInterface):
         import nibabel as nb
         import numpy as np
         import pandas as pd
+        from nipype.interfaces.base import isdefined
+
+        from fmripost_tedana.utils.cifti import is_cifti, series_image
 
         bold_img = nb.load(self.inputs.bold_file)
-        mask = np.asanyarray(nb.load(self.inputs.mask_file).dataobj) > 0
         mixing = pd.read_table(self.inputs.mixing)
         classification = (
             pd.read_table(self.inputs.metrics)
@@ -436,14 +442,32 @@ class TedanaDenoise(SimpleInterface):
                 f'{", ".join(classification.index[classification.isna()])} of the mixing matrix.'
             )
 
-        data = bold_img.get_fdata(dtype=np.float32)[..., self.inputs.skip_vols :]
-        if data.shape[-1] != len(mixing):
-            raise ValueError(
-                f'{self.inputs.bold_file} has {data.shape[-1]} volumes after the '
-                f'{self.inputs.skip_vols} non-steady-state ones, but the mixing matrix has '
-                f'{len(mixing)}.'
-            )
+        components = {
+            'rejected': (classification == 'rejected').to_numpy(),
+            'accepted': (classification == 'accepted').to_numpy(),
+        }
+        skip_vols = self.inputs.skip_vols
+        if is_cifti(bold_img):
+            # Time comes first in a dense time series
+            data = bold_img.get_fdata(dtype=np.float32)[skip_vols:]
+            self._check_volumes(data.shape[0], len(mixing))
+            denoised = denoise_timeseries(
+                data,
+                mixing.to_numpy(),
+                **components,
+                method=self.inputs.method,
+            ).astype(np.float32)
+            out_file = os.path.join(runtime.cwd, f'{self.inputs.method}Denoised_bold.dtseries.nii')
+            series_image(bold_img, denoised, first=skip_vols).to_filename(out_file)
+            self._results['denoised_file'] = out_file
+            return runtime
 
+        if not isdefined(self.inputs.mask_file):
+            raise ValueError('A NIfTI series needs a mask to be denoised.')
+
+        mask = np.asanyarray(nb.load(self.inputs.mask_file).dataobj) > 0
+        data = bold_img.get_fdata(dtype=np.float32)[..., skip_vols:]
+        self._check_volumes(data.shape[-1], len(mixing))
         if mask.shape != data.shape[:3]:
             raise ValueError(f'The mask {self.inputs.mask_file} is not on the grid of the data.')
 
@@ -451,8 +475,7 @@ class TedanaDenoise(SimpleInterface):
         denoised[mask] = denoise_timeseries(
             data[mask].T,
             mixing.to_numpy(),
-            rejected=(classification == 'rejected').to_numpy(),
-            accepted=(classification == 'accepted').to_numpy(),
+            **components,
             method=self.inputs.method,
         ).T
 
@@ -462,6 +485,14 @@ class TedanaDenoise(SimpleInterface):
         out_img.to_filename(out_file)
         self._results['denoised_file'] = out_file
         return runtime
+
+    def _check_volumes(self, n_volumes, n_mixing):
+        if n_volumes != n_mixing:
+            raise ValueError(
+                f'{self.inputs.bold_file} has {n_volumes} volumes after the '
+                f'{self.inputs.skip_vols} non-steady-state ones, but the mixing matrix has '
+                f'{n_mixing}.'
+            )
 
 
 def denoise_timeseries(data, mixing, *, rejected, accepted, method):

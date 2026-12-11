@@ -24,7 +24,6 @@
 
 import json
 import os
-import re
 
 import pytest
 
@@ -43,6 +42,16 @@ def _reset_layout():
     config.execution.init()
 
 
+def _edges(workflow, source, target):
+    """The connections from the node or workflow ``source`` to ``target``."""
+    return [
+        connection
+        for u, v, data in workflow._graph.edges(data=True)
+        if u.name == source and v.name == target
+        for connection in data['connect']
+    ]
+
+
 def test_init_fmripost_tedana_wf_derivatives_only():
     """Build the whole workflow from an fMRIPrep derivatives dataset."""
     with mock_config():
@@ -55,8 +64,8 @@ def test_init_fmripost_tedana_wf_derivatives_only():
 def test_init_fmripost_tedana_wf_raw_multi_echo(tmp_path):
     """Build the workflow from a raw multi-echo dataset and its fMRIPrep derivatives.
 
-    Each multi-echo run is processed once, as fMRIPrep's combined series,
-    so the run's workflow and outputs are named without the echo entity.
+    Each multi-echo run is processed once, so the run's workflow and outputs are named
+    without the echo entity. fMRIPrep's preprocessed echoes are used when they exist.
     """
     raw_dir = tmp_path / 'raw'
     func_dir = raw_dir / 'sub-01' / 'func'
@@ -75,29 +84,36 @@ def test_init_fmripost_tedana_wf_raw_multi_echo(tmp_path):
         config.execution.bids_dir = raw_dir
         _reset_layout()
 
-        bold_files = collect_bold_files('01')['bold']
+        bold_files = collect_bold_files('01')
         assert bold_files == [str(func_dir / 'sub-01_task-rest_echo-1_bold.nii.gz')]
 
         run_wf = init_single_run_wf(bold_files[0])
         assert 'echo' not in run_wf.name
+        assert run_wf.get_node('raw_echoes_wf') is None
+        inputnode = run_wf.get_node('tedana_wf.inputnode')
+        assert [os.path.basename(f) for f in inputnode.inputs.echo_files] == [
+            f'sub-01_task-rest_echo-{echo}_desc-preproc_bold.nii.gz' for echo in (1, 2, 3)
+        ]
 
         workflow = init_fmripost_tedana_wf()
         assert workflow.get_node('sub_01_wf') is not None
 
 
-def _raw_without_preprocessed_echoes(tmp_path, *, fieldmap=True, hmc=True):
-    """Use the skeleton's derivatives without its preprocessed echoes, and a raw dataset.
+def _raw_without_preprocessed_echoes(tmp_path, *, fieldmap=False, hmc=True, keep_echoes=False):
+    """Use the skeleton's derivatives, without its preprocessed echoes, and a raw dataset.
 
-    The derivatives keep fMRIPrep's head-motion transforms and, with ``fieldmap``,
-    its transform to a PEPOLAR field map and the field map's coefficients.
+    The derivatives keep fMRIPrep's BOLD reference and brain mask, and gain its
+    head-motion transforms and, with ``fieldmap``, its transform to a PEPOLAR fieldmap
+    and the fieldmap's coefficients.
     """
     import nibabel as nb
     import numpy as np
 
     derivatives = config.execution.bids_dir
     func_dir = derivatives / 'sub-01' / 'func'
-    for echo_file in func_dir.glob('*_echo-*'):
-        echo_file.unlink()
+    if not keep_echoes:
+        for echo_file in func_dir.glob('*_echo-*'):
+            echo_file.unlink()
 
     if hmc:
         (func_dir / 'sub-01_task-rest_from-orig_to-boldref_mode-image_desc-hmc_xfm.txt').touch()
@@ -147,79 +163,43 @@ def _raw_without_preprocessed_echoes(tmp_path, *, fieldmap=True, hmc=True):
 
 
 def test_init_single_run_wf_raw_echoes(tmp_path):
-    """Without fMRIPrep's echoes, the raw echoes are preprocessed with its transforms."""
+    """Without fMRIPrep's echoes, the raw echoes are generated in the BOLD reference."""
     with mock_config():
         raw_func = _raw_without_preprocessed_echoes(tmp_path)
-        run_wf = init_single_run_wf(collect_bold_files('01')['bold'][0])
+        run_wf = init_single_run_wf(collect_bold_files('01')[0])
 
-        echo_wf = run_wf.get_node('echo_preproc_wf')
-        inputs = echo_wf.get_node('inputnode').inputs
-        assert inputs.echo_files == [
-            str(raw_func / f'sub-01_task-rest_echo-{echo}_bold.nii.gz') for echo in (1, 2, 3)
-        ]
-        assert os.path.basename(inputs.hmc_xfm) == (
-            'sub-01_task-rest_from-orig_to-boldref_mode-image_desc-hmc_xfm.txt'
-        )
-        assert os.path.basename(inputs.bold_ref) == 'sub-01_task-rest_desc-brain_mask.nii.gz'
-        assert [os.path.basename(coeff) for coeff in inputs.fmap_coeff] == [
-            'sub-01_fmapid-auto00000_desc-coeff_fieldmap.nii.gz',
-        ]
+        echoes_wf = run_wf.get_node('raw_echoes_wf')
         for echo in (1, 2, 3):
-            assert echo_wf.get_node(f'stc_echo{echo}').inputs.tzero == 0.75
-            assert echo_wf.get_node(f'resample_echo{echo}') is not None
+            minimal_wf = echoes_wf.get_node(f'bold_minimal_echo{echo}_wf')
+            assert minimal_wf.get_node('validate_bold').inputs.in_file == str(
+                raw_func / f'sub-01_task-rest_echo-{echo}_bold.nii.gz'
+            )
+            assert echoes_wf.get_node(f'bold_func_echo{echo}_wf') is not None
 
-        # The field map is PEPOLAR, so the Jacobian is applied, as in fMRIPrep
-        assert echo_wf.get_node('boldref_fmap') is not None
-        assert echo_wf.get_node('boldref_grad') is not None
-
-        # tedana denoises the preprocessed echoes
-        edges = run_wf._graph.edges(data=True)
-        assert any(
-            u is echo_wf
-            and v.name == 'tedana_wf'
-            and ('outputnode.echo_files', 'inputnode.echo_files') in data['connect']
-            for u, v, data in edges
+        # tedana denoises the generated echoes
+        assert ('outputnode.echo_files', 'inputnode.echo_files') in _edges(
+            run_wf,
+            'raw_echoes_wf',
+            'tedana_wf',
         )
-        assert '`3dTshift`' in run_wf.__desc__
-        assert 'with Jacobian modulation' in run_wf.__desc__
-        # The slice timing matches fMRIPrep's
+        assert '3 echoes were generated from the raw data' in run_wf.__desc__
+        # fMRIPrep recorded its slice-timing correction
         assert run_wf.get_node('tedana_wf.inputnode').inputs.warnings == []
 
 
 def test_init_single_run_wf_raw_echoes_ignore(tmp_path, monkeypatch):
     """--ignore slicetiming fmap-jacobian skips slice timing and the Jacobian."""
     with mock_config():
-        _raw_without_preprocessed_echoes(tmp_path)
+        _raw_without_preprocessed_echoes(tmp_path, fieldmap=True)
         monkeypatch.setattr(config.workflow, 'ignore', ['slicetiming', 'fmap-jacobian'])
-        run_wf = init_single_run_wf(collect_bold_files('01')['bold'][0])
+        run_wf = init_single_run_wf(collect_bold_files('01')[0])
 
-        echo_wf = run_wf.get_node('echo_preproc_wf')
-        assert echo_wf.get_node('stc_echo1') is None
-        assert echo_wf.get_node('boldref_fmap') is not None
-        assert echo_wf.get_node('boldref_grad') is None
-        assert 'without Jacobian modulation' in run_wf.__desc__
-        # fMRIPrep corrected the run for slice timing
-        (warning,) = run_wf.get_node('tedana_wf.inputnode').inputs.warnings
-        assert warning.startswith('fMRIPrep did correct the run for slice timing')
-
-
-def test_init_single_run_wf_raw_echoes_no_fieldmap(tmp_path, monkeypatch):
-    """Without a field map, the echoes are not corrected for distortions."""
-    with mock_config():
-        # A transform to the reference of the session is not one to a field map
-        derivatives_func = config.execution.bids_dir / 'sub-01' / 'func'
-        (derivatives_func / 'sub-01_task-rest_from-boldref_to-session_mode-image_xfm.txt').touch()
-        _raw_without_preprocessed_echoes(tmp_path, fieldmap=False)
-        monkeypatch.setattr(config.workflow, 'force', ['fmap-jacobian'])
-        monkeypatch.setattr(config.workflow, 'slice_time_ref', 0.0)
-        run_wf = init_single_run_wf(collect_bold_files('01')['bold'][0])
-
-        echo_wf = run_wf.get_node('echo_preproc_wf')
-        assert echo_wf.get_node('boldref_fmap') is None
-        assert echo_wf.get_node('boldref_grad') is None
-        assert echo_wf.get_node('stc_echo1').inputs.tzero == 0.0
-        (warning,) = run_wf.get_node('tedana_wf.inputnode').inputs.warnings
-        assert 'corrected the run for slice timing to 0.75s' in warning
+        echoes_wf = run_wf.get_node('raw_echoes_wf')
+        assert echoes_wf.get_node('bold_minimal_echo1_wf.stc') is None
+        warnings = run_wf.get_node('tedana_wf.inputnode').inputs.warnings
+        assert len(warnings) == 2
+        assert warnings[0].startswith('the raw echoes were not slice-timing corrected')
+        assert 'fmap-jacobian' in warnings[1]
 
 
 def test_init_single_run_wf_raw_echoes_shapes(tmp_path):
@@ -233,21 +213,21 @@ def test_init_single_run_wf_raw_echoes_shapes(tmp_path):
             raw_func / 'sub-01_task-rest_echo-3_bold.nii.gz',
         )
         with pytest.raises(ValueError, match='different shapes'):
-            init_single_run_wf(collect_bold_files('01')['bold'][0])
+            init_single_run_wf(collect_bold_files('01')[0])
 
 
 def test_init_single_run_wf_raw_echoes_no_transforms(tmp_path):
-    """The raw echoes cannot be preprocessed without fMRIPrep's head-motion transforms."""
+    """The raw echoes cannot be generated without fMRIPrep's head-motion transforms."""
     with mock_config():
         _raw_without_preprocessed_echoes(tmp_path, hmc=False)
-        with pytest.raises(ValueError, match='head-motion transforms'):
-            init_single_run_wf(collect_bold_files('01')['bold'][0])
+        with pytest.raises(ValueError, match='missing head-motion transforms'):
+            init_single_run_wf(collect_bold_files('01')[0])
 
 
 def test_init_single_run_wf_tedana_inputs():
     """The run's echoes, echo times and mask are passed to tedana, in echo order."""
     with mock_config():
-        bold_files = collect_bold_files('01')['bold']
+        bold_files = collect_bold_files('01')
         assert [os.path.basename(f) for f in bold_files] == [
             'sub-01_task-rest_echo-1_desc-preproc_bold.nii.gz',
         ]
@@ -270,29 +250,39 @@ def test_init_single_run_wf_tedana_inputs():
         # tedana's figures, and fMRIPrep's carpet plots of its series, with the anatomical
         # segmentation (there is no transform from MNI152NLin2009cAsym)
         assert run_wf.get_node('tedana_wf.components_rpt') is not None
-        assert run_wf.get_node('tedana_wf.kappa_rho_rpt') is not None
         carpetplot_wf = run_wf.get_node('carpetplot_wf')
         inputs = carpetplot_wf.get_node('inputnode').inputs
         assert os.path.basename(inputs.anat_dseg) == 'sub-01_dseg.nii.gz'
-        assert os.path.basename(inputs.confounds_file) == (
-            'sub-01_task-rest_desc-confounds_timeseries.tsv'
-        )
-        for series in ('optcom', 'nonaggrDenoised'):
-            ds_carpetplot = carpetplot_wf.get_node(f'ds_report_{series}_carpetplot')
-            assert ds_carpetplot.inputs.desc == f'{series}Carpetplot'
+        resample = carpetplot_wf.get_node('resample_segmentation')
+        assert [os.path.basename(xfm) for xfm in resample.inputs.transforms] == [
+            'sub-01_task-rest_from-boldref_to-T1w_mode-image_desc-coreg_xfm.txt',
+        ]
+        assert resample.inputs.invert_transform_flags == [True]
 
-        # Outputs are named after the combined run in the native BOLD space
-        ds_denoised = run_wf.get_node('tedana_wf.ds_nonaggrDenoised')
-        assert ds_denoised.inputs.desc == 'nonaggrDenoised'
-        assert [os.path.basename(f) for f in ds_denoised.inputs.source_file] == [
+        # By default, no denoised series is written, as in fMRIPost-AROMA
+        assert run_wf.get_node('tedana_wf.ds_nonaggrDenoised') is None
+        assert carpetplot_wf.get_node('ds_report_nonaggrDenoised_carpetplot') is None
+        assert carpetplot_wf.get_node('ds_report_optcom_carpetplot') is not None
+        assert 'No denoised series was written' in run_wf.get_node('tedana_wf').__desc__
+
+        # Outputs are named after the combined run, in the BOLD reference
+        ds_metrics = run_wf.get_node('tedana_wf.ds_metrics')
+        assert [os.path.basename(f) for f in ds_metrics.inputs.source_file] == [
             'sub-01_task-rest_bold.nii.gz',
         ]
 
 
+def test_init_single_run_wf_tedort(monkeypatch):
+    """--tedort alone requests the orthaggr denoised series."""
+    with mock_config():
+        monkeypatch.setattr(config.workflow, 'tedort', True)
+        run_wf = init_single_run_wf(collect_bold_files('01')[0])
+        assert run_wf.get_node('tedana_wf.ds_orthaggrDenoised') is not None
+        assert run_wf.get_node('tedana_wf.ds_nonaggrDenoised') is None
+
+
 def test_init_single_run_wf_single_echo():
     """A run without preprocessed echoes cannot be denoised with tedana."""
-    import pytest
-
     with mock_config():
         func_dir = config.execution.bids_dir / 'sub-01' / 'func'
         for echo in (2, 3):
@@ -300,7 +290,7 @@ def test_init_single_run_wf_single_echo():
                 (func_dir / f'sub-01_task-rest_echo-{echo}_desc-preproc_bold{ext}').unlink()
 
         _reset_layout()
-        bold_file = collect_bold_files('01')['bold'][0]
+        bold_file = collect_bold_files('01')[0]
         with pytest.raises(ValueError, match='--me-output-echos'):
             init_single_run_wf(bold_file)
 
@@ -323,44 +313,50 @@ def test_collect_bold_files_raw_skips_single_echo(tmp_path):
         config.execution.bids_dir = raw_dir
         _reset_layout()
 
-        assert collect_bold_files('01')['bold'] == [
-            str(func_dir / 'sub-01_task-rest_echo-1_bold.nii.gz'),
-        ]
+        assert collect_bold_files('01') == [str(func_dir / 'sub-01_task-rest_echo-1_bold.nii.gz')]
 
 
-def _set_output_spaces(spaces, monkeypatch):
-    """Request output spaces, without fetching the templates from TemplateFlow."""
-    import smriprep.workflows.outputs
+@pytest.fixture
+def templates(tmp_path, monkeypatch):
+    """Template images, without fetching them from TemplateFlow."""
+    import nibabel as nb
+    import numpy as np
+    import smriprep.interfaces.templateflow as smriprep_tf
 
-    monkeypatch.setattr(
-        smriprep.workflows.outputs,
-        'fetch_template_files',
-        lambda *args, **kwargs: None,
-    )
+    img = nb.Nifti1Image(np.ones((3, 3, 3), dtype=np.uint8), np.eye(4))
+    files = {'t1w': tmp_path / 'tpl_T1w.nii.gz', 'mask': tmp_path / 'tpl_mask.nii.gz'}
+    for fname in files.values():
+        img.to_filename(fname)
+
+    monkeypatch.setattr(smriprep_tf, 'fetch_template_files', lambda *args, **kwargs: files)
+    return files
+
+
+def _set_output_spaces(spaces):
     config.execution.output_spaces = spaces
     config.init_spaces()
 
 
-def test_init_single_run_wf_output_spaces(monkeypatch):
-    """fMRIPrep's data in the target spaces are denoised, and other spaces resampled."""
+def test_init_single_run_wf_output_spaces(templates, monkeypatch):
+    """fMRIPrep's series are denoised where they exist; tedana's are resampled elsewhere."""
     with mock_config():
-        _set_output_spaces('T1w MNI152NLin2009cAsym:res-2 MNI152NLin6Asym:res-2', monkeypatch)
-        bold_file = collect_bold_files('01')['bold'][0]
-        run_wf = init_single_run_wf(bold_file)
+        _set_output_spaces('T1w MNI152NLin2009cAsym:res-2 MNI152NLin6Asym:res-2')
+        monkeypatch.setattr(config.workflow, 'denoise_method', ['nonaggr'])
+        run_wf = init_single_run_wf(collect_bold_files('01')[0])
 
-        # The native BOLD space was not requested, but tedana's tables are written
-        # The native denoised series is not written, but it is computed for the carpet plots
+        # The BOLD reference was not requested: tedana's tables are written, and its
+        # denoised series is computed for the carpet plots only
         assert run_wf.get_node('tedana_wf.ds_nonaggrDenoised') is None
         assert run_wf.get_node('tedana_wf.denoise_nonaggr') is not None
         assert run_wf.get_node('tedana_wf.ds_metrics') is not None
 
         # fMRIPrep's series in the T1w and MNI152NLin6Asym spaces are denoised
-        assert run_wf.get_node('tedana_anat_wf') is None
-        for target, space, res, xfms in (
-            ('anat', 'space-T1w', None, ['coreg']),
-            ('MNI152NLin6Asym2', 'space-MNI152NLin6Asym_res-2', '2', ['MNI152NLin6Asym', 'coreg']),
+        for slug, space, res, n_xfms in (
+            ('T1w', 'space-T1w', None, 1),
+            ('MNI152NLin6Asym_res_2', 'space-MNI152NLin6Asym_res-2', '2', 2),
         ):
-            denoise = run_wf.get_node(f'denoise_nonaggr_{target}')
+            space_wf = run_wf.get_node(f'outputs_{slug}_wf')
+            denoise = space_wf.get_node('denoise_nonaggr')
             assert os.path.basename(denoise.inputs.bold_file) == (
                 f'sub-01_task-rest_{space}_desc-preproc_bold.nii.gz'
             )
@@ -368,157 +364,125 @@ def test_init_single_run_wf_output_spaces(monkeypatch):
                 f'sub-01_task-rest_{space}_desc-brain_mask.nii.gz'
             )
             assert denoise.inputs.skip_vols == 0
-            ds_denoised = run_wf.get_node(f'ds_nonaggrDenoised_{target}')
+            ds_denoised = space_wf.get_node('ds_nonaggrDenoised')
             assert ds_denoised.inputs.space == space.split('_')[0].removeprefix('space-')
             assert (ds_denoised.inputs.res if res else None) == res
-            resample = run_wf.get_node(f'resample_t2star_{target}')
-            assert resample.inputs.interpolation == 'Linear'
-            assert [
-                re.search(r'(MNI152NLin6Asym|coreg)', os.path.basename(xfm)).group(1)
-                for xfm in resample.inputs.transforms
-            ] == xfms
-            assert run_wf.get_node(f'ds_bold_mask_{target}').inputs.in_file == [
-                denoise.inputs.mask_file
-            ]
-            assert run_wf.get_node(f'ds_optcom_{target}') is None
+            resample = space_wf.get_node('resample_t2star')
+            assert resample.inputs.order == 1
+            assert resample.inputs.target_ref == denoise.inputs.mask_file
+            assert len(resample.inputs.transforms) == n_xfms
+            assert space_wf.get_node('ds_bold_mask').inputs.in_file == [denoise.inputs.mask_file]
+            assert space_wf.get_node('ds_optcom') is None
+
+        # MNI152NLin2009cAsym is not in fMRIPrep's derivatives, so tedana's outputs
+        # are resampled to it, with the coregistration and normalization transforms
+        space_wf = run_wf.get_node('outputs_MNI152NLin2009cAsym_res_2_wf')
+        resample = space_wf.get_node('resample_optcom')
+        assert resample.inputs.order == 3
+        assert resample.inputs.target_ref == str(templates['t1w'])
+        assert [os.path.basename(xfm) for xfm in resample.inputs.transforms] == [
+            'sub-01_task-rest_from-boldref_to-T1w_mode-image_desc-coreg_xfm.txt',
+            'sub-01_from-T1w_to-MNI152NLin2009cAsym_mode-image_xfm.h5',
+        ]
+        assert ('out_file', 'bold_file') in _edges(space_wf, 'resample_optcom', 'denoise_nonaggr')
+        assert space_wf.get_node('ds_optcom') is not None
+        assert space_wf.get_node('ds_bold_mask').inputs.space == 'MNI152NLin2009cAsym'
 
         # fMRIPrep's settings could not be checked against tedana's
         warnings = run_wf.get_node('tedana_wf.inputnode').inputs.warnings
         assert len(warnings) == 1
         assert 'fmriprep.toml' in warnings[0]
-
-        # MNI152NLin2009cAsym is not in fMRIPrep's derivatives, so it is resampled,
-        # and it is the only space that the template iterator iterates over
-        iterator = run_wf.get_node('template_iterator_wf.inputnode')
-        assert iterator.inputs.template == ['MNI152NLin2009cAsym']
-        spacesource = run_wf.get_node('template_iterator_wf.spacesource')
-        assert [space for space, _ in spacesource.iterables[1]] == ['MNI152NLin2009cAsym']
-        assert [os.path.basename(f) for f in iterator.inputs.anat2std_xfm] == [
-            'sub-01_from-T1w_to-MNI152NLin2009cAsym_mode-image_xfm.h5',
-        ]
-        assert run_wf.get_node('tedana_std_wf') is not None
-        assert run_wf.get_node('ds_optcom_std') is not None
-        assert run_wf.get_node('denoise_nonaggr_std') is not None
-        assert run_wf.get_node('ds_nonaggrDenoised_std') is not None
-        assert "*fMRIPrep*'s preprocessed BOLD series was denoised" in run_wf.__postdesc__
-        assert 'In MNI152NLin2009cAsym, *tedana*' in run_wf.__postdesc__
-        # The interpolation of the maps, and of the series where it is resampled
-        assert 'with linear interpolation (*ANTs*)' in run_wf.__postdesc__
-        assert 'cubic B-spline interpolation' in run_wf.__postdesc__
+        assert "In T1w and MNI152NLin6Asym:res-2, *fMRIPrep*'s" in run_wf.__postdesc__
+        assert 'In MNI152NLin2009cAsym:res-2, *tedana*' in run_wf.__postdesc__
 
 
-def test_init_single_run_wf_force_resample(monkeypatch):
-    """With --force resample, tedana's optimally combined data are resampled everywhere."""
+def test_init_single_run_wf_error_on_warnings(monkeypatch):
+    """With --error-on-warnings, fMRIPrep's unchecked echo combination is an error."""
     with mock_config():
-        _set_output_spaces('T1w MNI152NLin6Asym:res-2', monkeypatch)
+        _set_output_spaces('T1w')
+        monkeypatch.setattr(config.workflow, 'denoise_method', ['nonaggr'])
+        monkeypatch.setattr(config.workflow, 'err_on_warn', True)
+        with pytest.raises(RuntimeError, match='fmriprep.toml'):
+            init_single_run_wf(collect_bold_files('01')[0])
+
+        # Without denoised series, fMRIPrep's series are not denoised: nothing to check
+        monkeypatch.setattr(config.workflow, 'denoise_method', None)
+        run_wf = init_single_run_wf(collect_bold_files('01')[0])
+        assert run_wf.get_node('outputs_T1w_wf.resample_s0') is not None
+
+
+def test_init_single_run_wf_force_resample(tmp_path, templates, monkeypatch):
+    """With --force resample, every output comes from tedana's, from the raw echoes."""
+    with mock_config():
+        _raw_without_preprocessed_echoes(tmp_path, keep_echoes=True)
+        _set_output_spaces('T1w MNI152NLin6Asym:res-2')
         monkeypatch.setattr(config.workflow, 'force', ['resample'])
         # A method given twice is used once
         monkeypatch.setattr(config.workflow, 'denoise_method', ['aggr', 'orthaggr', 'aggr'])
-        run_wf = init_single_run_wf(collect_bold_files('01')['bold'][0])
+        run_wf = init_single_run_wf(collect_bold_files('01')[0])
 
-        anat_wf = run_wf.get_node('tedana_anat_wf')
-        inputnode = anat_wf.get_node('inputnode')
-        assert (
-            os.path.basename(inputnode.inputs.target_ref_file) == 'sub-01_desc-preproc_T1w.nii.gz'
-        )
-        assert os.path.basename(inputnode.inputs.boldref2anat_xfm) == (
-            'sub-01_task-rest_from-boldref_to-T1w_mode-image_desc-coreg_xfm.txt'
-        )
-        assert inputnode.inputs.resolution == 'native'
+        assert run_wf.get_node('raw_echoes_wf') is not None
+        assert 'as requested with `--force resample`' in run_wf.__desc__
+        anat_wf = run_wf.get_node('outputs_T1w_wf')
+        # The anatomical grid at the resolution of the BOLD reference, as fMRIPrep
+        gen_ref = anat_wf.get_node('gen_ref')
+        assert os.path.basename(gen_ref.inputs.fixed_image) == 'sub-01_desc-preproc_T1w.nii.gz'
+        assert gen_ref.inputs.keep_native
         for output in ('optcom', 'aggrDenoised', 'orthaggrDenoised', 't2star', 's0', 'bold_mask'):
-            assert run_wf.get_node(f'ds_{output}_anat').inputs.space == 'T1w'
-            assert run_wf.get_node(f'ds_{output}_std') is not None
+            assert anat_wf.get_node(f'ds_{output}').inputs.space == 'T1w'
+            assert run_wf.get_node(f'outputs_MNI152NLin6Asym_res_2_wf.ds_{output}') is not None
 
-        assert run_wf.get_node('ds_nonaggrDenoised_anat') is None
-        assert run_wf.get_node('denoise_aggr_MNI152NLin6Asym2') is None
-        iterator = run_wf.get_node('template_iterator_wf.inputnode')
-        assert iterator.inputs.template == ['MNI152NLin6Asym']
+        assert anat_wf.get_node('ds_nonaggrDenoised') is None
+        # No fMRIPrep series is denoised, so its echo combination needs no check
         assert not run_wf.get_node('tedana_wf.inputnode').inputs.warnings
 
 
-def test_init_single_run_wf_native_space_only(monkeypatch):
-    """Without --output-spaces, tedana's outputs are only written in the native space."""
+def test_init_single_run_wf_force_resample_derivatives_only(monkeypatch):
+    """--force resample needs the raw echoes."""
     with mock_config():
-        _set_output_spaces(None, monkeypatch)
-        run_wf = init_single_run_wf(collect_bold_files('01')['bold'][0])
-
-        assert run_wf.get_node('tedana_wf.ds_nonaggrDenoised') is not None
-        assert run_wf.get_node('tedana_anat_wf') is None
-        assert run_wf.get_node('tedana_std_wf') is None
+        monkeypatch.setattr(config.workflow, 'force', ['resample'])
+        with pytest.raises(ValueError, match='the raw dataset is needed'):
+            init_single_run_wf(collect_bold_files('01')[0])
 
 
-def test_init_single_run_wf_missing_transform(monkeypatch):
-    """A standard space without a transform from the anatomical space cannot be written."""
-    import pytest
-
+def test_init_single_run_wf_native_space_only():
+    """Without --output-spaces, tedana's outputs are only written in the BOLD reference."""
     with mock_config():
-        _set_output_spaces('func MNI152NLin2009cSym:res-2', monkeypatch)
-        bold_file = collect_bold_files('01')['bold'][0]
+        _set_output_spaces(None)
+        run_wf = init_single_run_wf(collect_bold_files('01')[0])
+
+        assert run_wf.get_node('tedana_wf.ds_t2star') is not None
+        assert not [name for name in run_wf.list_node_names() if name.startswith('outputs_')]
+
+
+def test_init_single_run_wf_missing_transform():
+    """A template space without a transform from the anatomical space cannot be written."""
+    with mock_config():
+        _set_output_spaces('func MNI152NLin2009cSym:res-2')
+        bold_file = collect_bold_files('01')[0]
         with pytest.raises(ValueError, match='anatomical-to-MNI152NLin2009cSym transform'):
             init_single_run_wf(bold_file)
 
 
-def test_init_single_run_wf_anat_space_mismatch(monkeypatch):
-    """The anatomical space is the one fMRIPrep coregistered the BOLD data to."""
-    import pytest
+def test_init_single_run_wf_cifti(monkeypatch):
+    """fMRIPrep's CIFTI dense time series is denoised; it cannot be generated."""
+    from nipost.bids._layout import get_layout
 
     with mock_config():
-        _set_output_spaces('T2w', monkeypatch)
-        bold_file = collect_bold_files('01')['bold'][0]
-        with pytest.raises(ValueError, match='coregistered the BOLD data to the T1w image'):
-            init_single_run_wf(bold_file)
+        monkeypatch.setattr(config.workflow, 'cifti_output', '91k')
+        with pytest.raises(ValueError, match='no CIFTI dense time series'):
+            init_single_run_wf(collect_bold_files('01')[0])
 
-
-def _write_anat(root, session, *, xfm=True, run='1'):
-    """Write an fMRIPrep-like anatomical reference, its mask and a cohort transform."""
-    import nibabel as nb
-    import numpy as np
-
-    root.mkdir(parents=True, exist_ok=True)
-    (root / 'dataset_description.json').write_text(
-        json.dumps({'Name': 'anat', 'BIDSVersion': '1.10.0', 'DatasetType': 'derivative'}),
-    )
-    anat_dir = root / 'sub-01' / f'ses-{session}' / 'anat'
-    anat_dir.mkdir(parents=True)
-    prefix = f'sub-01_ses-{session}_run-{run}'
-    img = nb.Nifti1Image(np.zeros((2, 2, 2), dtype=np.uint8), np.eye(4))
-    img.to_filename(anat_dir / f'{prefix}_desc-preproc_T1w.nii.gz')
-    img.to_filename(anat_dir / f'{prefix}_desc-brain_mask.nii.gz')
-    if xfm:
-        (anat_dir / f'{prefix}_from-T1w_to-MNIInfant+1_mode-image_xfm.h5').touch()
-
-    return anat_dir
-
-
-def test_collect_anatomical_one_session_and_dataset(tmp_path, monkeypatch):
-    """The reference, mask and transforms come from one session of one dataset."""
-    from niworkflows.utils.spaces import Reference, SpatialReferences
-
-    from fmripost_tedana.workflows.base import _collect_anatomical
-
-    # The first dataset has no transform to the template, so the second one is used
-    incomplete = tmp_path / 'incomplete'
-    _write_anat(incomplete, '02', xfm=False)
-    complete = tmp_path / 'complete'
-    anat_dir = _write_anat(complete, '02')
-    _write_anat(complete, '03')
-
-    spaces = SpatialReferences([Reference('MNIInfant', {'cohort': 1})])
-    spaces.checkpoint()
-    monkeypatch.setattr(config.workflow, 'spaces', spaces)
-    anat = _collect_anatomical(
-        {'boldref2anat': 'sub-01_ses-01_from-boldref_to-T1w_mode-image_xfm.txt'},
-        {'native': False, 'anat': True, 'std': ['MNIInfant:cohort-1']},
-        {'subject': '01', 'session': '01'},
-        [incomplete, complete],
-    )
-
-    assert anat == {
-        'anat_preproc': str(anat_dir / 'sub-01_ses-02_run-1_desc-preproc_T1w.nii.gz'),
-        'anat_mask': str(anat_dir / 'sub-01_ses-02_run-1_desc-brain_mask.nii.gz'),
-        'anat_dseg': None,
-        'mni2009c2anat_xfm': None,
-        'anat2outputspaces_xfm': [
-            str(anat_dir / 'sub-01_ses-02_run-1_from-T1w_to-MNIInfant+1_mode-image_xfm.h5'),
-        ],
-    }
+        func_dir = config.execution.bids_dir / 'sub-01' / 'func'
+        cifti = func_dir / 'sub-01_task-rest_space-fsLR_den-91k_bold.dtseries.nii'
+        cifti.touch()
+        # nipost indexes each dataset once
+        get_layout.cache_clear()
+        monkeypatch.setattr(config.workflow, 'denoise_method', ['nonaggr'])
+        run_wf = init_single_run_wf(collect_bold_files('01')[0])
+        cifti_wf = run_wf.get_node('outputs_fsLR_den_91k_wf')
+        assert cifti_wf.get_node('denoise_nonaggr').inputs.bold_file == str(cifti)
+        ds_denoised = cifti_wf.get_node('ds_nonaggrDenoised')
+        assert ds_denoised.inputs.space == 'fsLR'
+        assert ds_denoised.inputs.density == '91k'
+        assert "*fMRIPrep*'s CIFTI dense time series" in run_wf.__postdesc__

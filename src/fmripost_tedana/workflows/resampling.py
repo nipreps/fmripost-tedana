@@ -1,201 +1,334 @@
-# emacs: -*- mode: python; py-indent-offset: 4; indent-tabs-mode: nil -*-
-# vi: set ft=python sts=4 ts=4 sw=4 et:
-#
-# Copyright The NiPreps Developers <nipreps@gmail.com>
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-#
-# We support and encourage derived works from this project, please read
-# about our expectations at
-#
-#     https://www.nipreps.org/community/licensing/
-#
-"""Resample tedana's outputs from the native BOLD space to other spaces.
+"""Generate BOLD series fMRIPrep did not write, from the raw data, in one resampling step.
 
-.. autofunction:: init_tedana_resample_wf
+The raw series is validated and slice-timing corrected once per run
+(:func:`init_bold_minimal_wf`), then resampled in one step into each output space that
+must be generated (:func:`init_bold_resample_wf`).
+
+.. autofunction:: init_bold_minimal_wf
+.. autofunction:: init_bold_resample_wf
+.. autofunction:: get_target_grid
+.. autoclass:: TargetGrid
 
 """
+
+from __future__ import annotations
+
+import dataclasses
 
 from nipype.interfaces import utility as niu
 from nipype.pipeline import engine as pe
 
-#: Outputs of tedana resampled to the output spaces, other than the BOLD series:
-#: 3D maps, with the interpolation they are resampled with
-RESAMPLED_MAPS = {
-    't2star': 'Linear',
-    's0': 'Linear',
-    'bold_mask': 'MultiLabel',
-}
+from fmripost_tedana.utils.collect import RunInputs
+from fmripost_tedana.utils.planning import SpacePlan, StcDecision, is_native_resolution
 
 
-def init_tedana_resample_wf(
+@dataclasses.dataclass(frozen=True)
+class TargetGrid:
+    """The grid a space is resampled to, as fMRIPrep's ``GenerateSamplingReference`` gets it."""
+
+    #: Image whose grid is the target, or whose extent the target covers (``keep_native``)
+    fixed_image: str
+    #: Mask that clips the field of view of a ``keep_native`` grid
+    fov_mask: str | None = None
+    #: Sample the extent of ``fixed_image`` at the resolution of the BOLD reference
+    keep_native: bool = False
+
+
+def get_target_grid(plan: SpacePlan, run_inputs: RunInputs) -> TargetGrid:
+    """Return the grid of an output space, as fMRIPrep chooses it.
+
+    Templates are selected with smriprep's ``fetch_template_files``, as fMRIPrep selects
+    them (falling back to an available resolution).
+
+    - Template spaces with a resolution: the template's T1w image at that resolution
+      (and cohort).
+    - Template spaces without a resolution (or ``res-native``): the extent of the
+      template's 1 mm T1w image, clipped to its brain mask, at the resolution of the
+      BOLD reference.
+    - ``T1w``/``anat``: the extent of the anatomical reference, clipped to its brain
+      mask, at the resolution of the BOLD reference.
+    - ``func``/``boldref``: the run's coregistration BOLD reference.
+    """
+    if plan.kind == 'func':
+        return TargetGrid(fixed_image=run_inputs.boldrefs['run'])
+
+    if plan.kind == 'anat':
+        reference = run_inputs.anat.get('t1w_preproc')
+        if plan.space == 'anat':
+            reference = reference or run_inputs.anat.get('t2w_preproc')
+
+        return TargetGrid(
+            fixed_image=reference,
+            fov_mask=run_inputs.anat.get('mask'),
+            keep_native=True,
+        )
+
+    # As smriprep's template iterator: res-1 for native resolution (_no_native)
+    native = is_native_resolution(plan.spec)
+    files = _template_files(plan, 1 if native else plan.spec['res'])
+    if native:
+        return TargetGrid(fixed_image=files['t1w'], fov_mask=files['mask'], keep_native=True)
+
+    return TargetGrid(fixed_image=files['t1w'])
+
+
+def _template_files(plan: SpacePlan, res) -> dict:
+    """Select the template's T1w image and brain mask as fMRIPrep does, with fallbacks."""
+    from smriprep.interfaces.templateflow import fetch_template_files
+
+    specs = {'resolution': int(res) if str(res).isdigit() else res}
+    if 'cohort' in plan.spec:
+        specs['cohort'] = plan.spec['cohort']
+
+    files = fetch_template_files(plan.space, specs)
+    for name in ('t1w', 'mask'):
+        if not files[name] or isinstance(files[name], list):
+            raise ValueError(f'No single TemplateFlow {name} image of {plan.key}: {files[name]}')
+
+    return {name: str(files[name]) for name in ('t1w', 'mask')}
+
+
+def init_bold_minimal_wf(
     *,
-    series: tuple[str, ...] = ('optcom',),
+    bold_file: str,
     metadata: dict,
-    mem_gb: dict,
-    omp_nthreads: int = 1,
-    name: str = 'tedana_resample_wf',
+    stc: StcDecision,
+    stc_skip_vols: int | None,
+    name: str = 'bold_minimal_wf',
 ):
-    """Resample tedana's outputs from the native BOLD space to one target space.
-
-    tedana's outputs are in the native BOLD space (fMRIPrep's BOLD reference), so
-    they are already motion and distortion corrected. They are resampled to the anatomical
-    space with fMRIPrep's coregistration transform, and to standard spaces with the
-    anatomical-to-standard transforms as well, in a single interpolation step, as fMRIPrep
-    resamples its own outputs: the BOLD series with fMRIPrep's
-    :func:`~fmriprep.workflows.bold.apply.init_bold_volumetric_resample_wf`, the T2* and S0
-    maps and the brain mask with ANTs' ``antsApplyTransforms``.
-
-    Workflow Graph
-        .. workflow::
-            :graph2use: orig
-            :simple_form: yes
-
-            from fmripost_tedana.workflows.resampling import init_tedana_resample_wf
-
-            wf = init_tedana_resample_wf(
-                metadata={'RepetitionTime': 2.0},
-                mem_gb={'resampled': 1},
-            )
+    """Validate the raw BOLD series and slice-timing correct it as fMRIPrep did.
 
     Parameters
     ----------
-    series : :obj:`tuple` of :obj:`str`
-        Names of the BOLD series to resample (e.g., ``optcom`` and ``nonaggrDenoised``),
-        each an input and an output of the workflow.
-    metadata : :obj:`dict`
-        Metadata of the BOLD series.
-    mem_gb : :obj:`dict`
-        Memory estimates of fMRIPrep's
-        :func:`~fmriprep.utils.misc.estimate_bold_mem_usage`, in GB.
-    omp_nthreads : :obj:`int`
-        Threads of each resampling node.
-    name : :obj:`str`
-        Name of the workflow.
-
-    Inputs
-    ------
-    <series>
-        BOLD series in the native BOLD space: tedana's optimally combined series, and the
-        denoised ones.
-    t2star, s0
-        tedana's T2* and S0 maps, in the native BOLD space.
-    bold_mask
-        Brain mask in the native BOLD space.
-    boldref2anat_xfm
-        fMRIPrep's transform from the BOLD reference to the anatomical space.
-    anat2std_xfm
-        fMRIPrep's transform from the anatomical space to the standard space
-        (undefined for the anatomical space).
-    target_ref_file
-        Image whose grid (or, for native resolution, extent) is the target grid.
-    target_mask
-        Brain mask of ``target_ref_file``, which limits the field of view.
-    resolution
-        Resolution of the target space (``native`` for the resolution of the BOLD data).
+    bold_file
+        Raw BOLD series.
+    metadata
+        Metadata of the raw BOLD series.
+    stc
+        fMRIPrep's slice-timing decision for the run.
+    stc_skip_vols
+        Initial volumes 3dTshift ignores, as fMRIPrep passed them; required if
+        ``stc.apply``.
 
     Outputs
     -------
-    <series>, t2star, s0, bold_mask
-        The inputs, resampled to the target space.
-    resampling_reference
-        The grid they were resampled to.
+    bold_minimal
+        The series every output space is resampled from.
+
     """
-    from fmriprep.workflows.bold.apply import init_bold_volumetric_resample_wf
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
-    from niworkflows.interfaces.fixes import FixHeaderApplyTransforms as ApplyTransforms
+    from niworkflows.interfaces.header import ValidateImage
 
     workflow = Workflow(name=name)
+    outputnode = pe.Node(niu.IdentityInterface(fields=['bold_minimal']), name='outputnode')
+    validate_bold = pe.Node(ValidateImage(in_file=bold_file), name='validate_bold')
 
-    inputnode = pe.Node(
-        niu.IdentityInterface(
-            fields=[
-                *series,
-                *RESAMPLED_MAPS,
-                'boldref2anat_xfm',
-                'anat2std_xfm',
-                'target_ref_file',
-                'target_mask',
-                'resolution',
-            ],
+    if not stc.apply:
+        workflow.connect([(validate_bold, outputnode, [('out_file', 'bold_minimal')])])
+        reason = {
+            'ignore': 'as requested with `--ignore slicetiming`',
+            'fmriprep defaults': 'as its metadata have no slice timing',
+        }.get(stc.source, 'as *fMRIPrep* had not corrected it')
+        workflow.__desc__ = f'The raw BOLD series was not slice-time corrected, {reason}. '
+        return workflow
+
+    from fmriprep.workflows.bold.stc import TShift
+    from niworkflows.interfaces.header import CopyXForm
+
+    if stc_skip_vols is None:
+        raise ValueError('Slice-timing correction requires the number of dummy scans.')
+
+    # Mirrors fMRIPrep's init_bold_stc_wf (fmriprep/workflows/bold/stc.py), with the
+    # reference time fMRIPrep used instead of fMRIPost-tedana's configuration
+    slice_timing_correction = pe.Node(
+        TShift(
+            outputtype='NIFTI_GZ',
+            tr=f'{metadata["RepetitionTime"]}s',
+            slice_timing=list(stc.slice_timing),
+            slice_encoding_direction=metadata.get('SliceEncodingDirection', 'k'),
+            tzero=stc.tzero,
+            ignore=stc_skip_vols,
         ),
-        name='inputnode',
+        name='slice_timing_correction',
     )
-    outputnode = pe.Node(
-        niu.IdentityInterface(
-            fields=[*series, *RESAMPLED_MAPS, 'resampling_reference'],
-        ),
-        name='outputnode',
+    copy_xform = pe.Node(CopyXForm(), name='copy_xform', mem_gb=0.1)
+    workflow.connect([
+        (validate_bold, slice_timing_correction, [('out_file', 'in_file')]),
+        (slice_timing_correction, copy_xform, [('out_file', 'in_file')]),
+        (validate_bold, copy_xform, [('out_file', 'hdr_file')]),
+        (copy_xform, outputnode, [('out_file', 'bold_minimal')]),
+    ])  # fmt:skip
+    reason = {
+        'force': 'as requested with `--force slicetiming`',
+        'fmriprep defaults': "following *fMRIPrep*'s default behavior",
+    }.get(stc.source, 'as by *fMRIPrep*')
+    workflow.__desc__ = (
+        f'The raw BOLD series was slice-time corrected to {stc.tzero:0.3g}s with '
+        f'`3dTshift` from AFNI [@afni, RRID:SCR_005927], {reason}. '
     )
-
-    series_wfs = []
-    for bold_series in series:
-        series_wf = init_bold_volumetric_resample_wf(
-            metadata=metadata,
-            mem_gb=mem_gb,
-            jacobian=False,
-            omp_nthreads=omp_nthreads,
-            name=f'resample_{bold_series}_wf',
-        )
-        workflow.connect([
-            (inputnode, series_wf, [
-                (bold_series, 'inputnode.bold_file'),
-                # The grid of the BOLD reference, to keep its resolution
-                ('bold_mask', 'inputnode.run_boldref'),
-                ('target_ref_file', 'inputnode.target_ref_file'),
-                ('target_mask', 'inputnode.target_mask'),
-                ('boldref2anat_xfm', 'inputnode.template2anat_xfm'),
-                ('anat2std_xfm', 'inputnode.anat2std_xfm'),
-                ('resolution', 'inputnode.resolution'),
-            ]),
-            (series_wf, outputnode, [('outputnode.bold_file', bold_series)]),
-        ])  # fmt:skip
-        series_wfs.append(series_wf)
-
-    workflow.connect([
-        (series_wfs[0], outputnode, [
-            ('outputnode.resampling_reference', 'resampling_reference'),
-        ]),
-    ])  # fmt:skip
-
-    # ANTs expects the transforms in target-to-source order.
-    # The transform to the standard space is undefined for the anatomical space.
-    boldref2target = pe.Node(niu.Merge(2), name='boldref2target', run_without_submitting=True)
-    workflow.connect([
-        (inputnode, boldref2target, [
-            ('anat2std_xfm', 'in1'),
-            ('boldref2anat_xfm', 'in2'),
-        ]),
-    ])  # fmt:skip
-
-    for image, interpolation in RESAMPLED_MAPS.items():
-        resample = pe.Node(
-            ApplyTransforms(
-                dimension=3,
-                default_value=0,
-                float=interpolation != 'MultiLabel',
-                interpolation=interpolation,
-            ),
-            name=f'resample_{image}',
-            mem_gb=1,
-        )
-        workflow.connect([
-            (inputnode, resample, [(image, 'input_image')]),
-            (boldref2target, resample, [('out', 'transforms')]),
-            (series_wfs[0], resample, [
-                ('outputnode.resampling_reference', 'reference_image'),
-            ]),
-            (resample, outputnode, [('output_image', image)]),
-        ])  # fmt:skip
-
     return workflow
+
+
+def init_bold_resample_wf(
+    *,
+    metadata: dict,
+    run_inputs: RunInputs,
+    plan: SpacePlan,
+    target: TargetGrid,
+    jacobian: bool,
+    fallback_trt: float | str | None = None,
+    omp_nthreads: int = 1,
+    mem_gb: float = 1.0,
+    name: str = 'bold_resample_wf',
+):
+    """Generate the BOLD series and brain mask of one run in one output space.
+
+    The validated (and slice-timing corrected) series is resampled with nipost in one
+    step: head-motion correction, fieldmap correction (when fMRIPrep applied a fieldmap
+    to the run), coregistration and normalization, as each kind of space needs. The
+    boldref-space brain mask is resampled with the same chain, without head motion or
+    distortion.
+
+    Parameters
+    ----------
+    metadata
+        Metadata of the raw BOLD series.
+    run_inputs
+        The run's collected derivatives.
+    plan
+        The plan of the space to generate (``action == 'generate'``).
+    target
+        The grid to resample to (see :func:`get_target_grid`).
+    jacobian
+        Whether to modulate fieldmap correction by the Jacobian.
+    fallback_trt
+        fMRIPrep's ``--fallback-total-readout-time``.
+    omp_nthreads
+        Threads for resampling.
+    mem_gb
+        Memory estimate of the resampling node.
+
+    Inputs
+    ------
+    bold_minimal
+        The validated, slice-timing corrected series (see :func:`init_bold_minimal_wf`).
+
+    Outputs
+    -------
+    bold
+        Generated BOLD series.
+    bold_mask
+        Brain mask in the target space.
+
+    """
+    from niworkflows.engine.workflows import LiterateWorkflow as Workflow
+
+    from fmripost_tedana.interfaces.nipost import NiPostResample, NiPostResampleImage
+
+    if plan.action != 'generate':
+        raise ValueError(f'{plan.key} is planned to be collected, not generated.')
+
+    workflow = Workflow(name=name)
+    inputnode = pe.Node(niu.IdentityInterface(fields=['bold_minimal']), name='inputnode')
+    outputnode = pe.Node(niu.IdentityInterface(fields=['bold', 'bold_mask']), name='outputnode')
+
+    coreg_xfms = list(run_inputs.coreg_chain or ()) if plan.kind != 'func' else []
+    anat2std = [plan.anat2std] if plan.kind == 'template' else []
+
+    resample = pe.Node(
+        NiPostResample(
+            metadata=metadata,
+            hmc_xfm=run_inputs.hmc,
+            jacobian=jacobian,
+            fallback_trt=fallback_trt,
+            nthreads=omp_nthreads,
+        ),
+        name='resample',
+        n_procs=omp_nthreads,
+        mem_gb=mem_gb,
+    )
+    if coreg_xfms:
+        resample.inputs.coreg_xfms = coreg_xfms
+
+    if anat2std:
+        resample.inputs.anat2std_xfm = anat2std[0]
+
+    sdc = (
+        ' No susceptibility distortion correction was applied, as *fMRIPrep* '
+        'had not applied a fieldmap to this run.'
+    )
+    if run_inputs.fmap_id:
+        resample.inputs.run2fmap_xfm = run_inputs.run2fmap
+        resample.inputs.fmap_coeffs = list(_listify(run_inputs.fieldmap['coeffs']))
+        sdc = (
+            f' Susceptibility distortions were corrected with fieldmap {run_inputs.fmap_id}'
+            f'{", with Jacobian modulation" if jacobian else ""}, as by *fMRIPrep*.'
+        )
+
+    resample_mask = pe.Node(
+        NiPostResampleImage(in_file=run_inputs.bold_mask, order=0),
+        name='resample_mask',
+    )
+    if coreg_xfms or anat2std:
+        resample_mask.inputs.transforms = coreg_xfms + anat2std
+
+    if target.keep_native:
+        from niworkflows.interfaces.nibabel import GenerateSamplingReference
+
+        # As fMRIPrep's init_bold_volumetric_resample_wf, for native-resolution outputs
+        gen_ref = pe.Node(
+            GenerateSamplingReference(
+                fixed_image=target.fixed_image,
+                moving_image=run_inputs.boldrefs['run'],
+                keep_native=True,
+            ),
+            name='gen_ref',
+            mem_gb=0.3,
+        )
+        if target.fov_mask:
+            gen_ref.inputs.fov_mask = target.fov_mask
+
+        workflow.connect([
+            (gen_ref, resample, [('out_file', 'target_ref')]),
+            (gen_ref, resample_mask, [('out_file', 'target_ref')]),
+        ])  # fmt:skip
+    else:
+        resample.inputs.target_ref = target.fixed_image
+        resample_mask.inputs.target_ref = target.fixed_image
+
+    workflow.connect([
+        (inputnode, resample, [('bold_minimal', 'bold_file')]),
+        (resample, outputnode, [('out_file', 'bold')]),
+        (resample_mask, outputnode, [('out_file', 'bold_mask')]),
+    ])  # fmt:skip
+
+    target_name = 'its BOLD reference' if plan.kind == 'func' else plan.key
+    workflow.__desc__ = (
+        f'The BOLD series was resampled to {target_name} in a single step with *nipost* '
+        f'{_nipost_version()}, '
+        f"combining {_chain_description(plan.kind)} with *fMRIPrep*'s transforms.{sdc}\n"
+    )
+    return workflow
+
+
+def _nipost_version() -> str:
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        return f'(version {version("nipost")})'
+    except PackageNotFoundError:  # pragma: no cover
+        return '(version unknown)'
+
+
+def _chain_description(kind: str) -> str:
+    if kind == 'func':
+        return 'head-motion correction'
+
+    if kind == 'anat':
+        return 'head-motion correction and coregistration'
+
+    return 'head-motion correction, coregistration, and spatial normalization'
+
+
+def _listify(value):
+    return value if isinstance(value, list | tuple) else [value]

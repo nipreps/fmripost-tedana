@@ -127,26 +127,20 @@ def _build_parser(**kwargs):
 
         return number
 
-    def _slice_time_ref(value):
-        """Check ``--slice-time-ref``, as fMRIPrep does."""
-        if value == 'start':
-            return 0.0
-
-        if value == 'middle':
-            return 0.5
-
+    def _slice_time_ref(value, parser):
+        """Parse a slice-time reference, as fMRIPrep's ``--slice-time-ref`` does."""
+        value = {'start': 0, 'middle': 0.5}.get(value, value)
         try:
-            number = float(value)
+            value = float(value)
         except ValueError:
             raise parser.error(
-                f'--slice-time-ref must be "start", "middle" or a number between 0 and 1. '
-                f'Received {value}.'
+                f"Slice time reference must be number, 'start', or 'middle'. Received {value}."
             ) from None
 
-        if not 0 <= number <= 1:
-            raise parser.error(f'--slice-time-ref must be between 0 and 1. Received {value}.')
+        if not 0 <= value <= 1:
+            raise parser.error(f'Slice time reference must be in range 0-1. Received {value}.')
 
-        return number
+        return value
 
     def _to_gb(value):
         scale = {'G': 1, 'T': 10**3, 'M': 1e-3, 'K': 1e-6, 'B': 1e-9}
@@ -223,6 +217,7 @@ def _build_parser(**kwargs):
     PositiveInt = partial(_min_one, parser=parser)
     NonNegativeInt = partial(_non_negative_int, parser=parser)
     BIDSFilter = partial(_bids_filter, parser=parser)
+    SliceTimeRef = partial(_slice_time_ref, parser=parser)
     TedPCA = partial(_tedpca, parser=parser)
 
     # Arguments as specified by BIDS-Apps
@@ -384,6 +379,63 @@ def _build_parser(**kwargs):
 
     g_conf = parser.add_argument_group('Workflow configuration')
     g_conf.add_argument(
+        '--output-spaces',
+        nargs='*',
+        action=OutputReferencesAction,
+        help=(
+            "Spaces to write tedana's outputs (its maps, and the denoised series) in. "
+            'Standard spaces take the form '
+            '``<SPACE>[:cohort-<label>][:res-<resolution>]``, where ``<SPACE>`` is a '
+            'TemplateFlow template; without ``res``, the template is sampled at the '
+            'resolution of the BOLD series. The nonstandard spaces ``T1w``/``anat`` (the '
+            'anatomical reference) and ``func``/``run``/``boldref`` (the BOLD reference) '
+            'are also supported. tedana runs in the BOLD reference (``func``), where its '
+            "outputs are written by default. In every other space, fMRIPrep's "
+            'preprocessed (optimally combined) BOLD series in that space is denoised with '
+            "tedana's ICA components, as in fMRIPost-AROMA, and tedana's T2* and S0 maps are "
+            'resampled to its grid; where fMRIPrep wrote no series (or with --force '
+            "resample), tedana's own outputs are resampled to that space instead. "
+            'An empty --output-spaces writes outputs in no space. '
+            'For details, see https://fmriprep.readthedocs.io/en/'
+            f'{currentv.base_version if is_release else "latest"}/spaces.html'
+        ),
+    )
+    g_conf.add_argument(
+        '--cifti-output',
+        nargs='?',
+        const='91k',
+        default=False,
+        choices=('91k', '170k'),
+        type=str,
+        help=(
+            "Also denoise fMRIPrep's CIFTI dense time series (``space-fsLR``) at this "
+            "number of grayordinates (default: 91k) with tedana's ICA components, with each "
+            'method of --denoising-method. They cannot be generated: '
+            'fMRIPrep must have been run with the same ``--cifti-output``.'
+        ),
+    )
+    g_conf.add_argument(
+        '--error-on-warnings',
+        dest='err_on_warn',
+        action='store_true',
+        default=False,
+        help=(
+            "Raise an error, instead of a warning, when fMRIPost-tedana's checks of "
+            "its inputs or outputs fail (e.g., when fMRIPrep's echo combination, recorded "
+            "in its fmriprep.toml, differs from tedana's, so that fMRIPrep's series cannot "
+            "be denoised with tedana's ICA components as they are)"
+        ),
+    )
+
+    g_resample = parser.add_argument_group(
+        'Options for resampling the raw BOLD series',
+        description=(
+            "Without fMRIPrep's preprocessed echoes (--me-output-echos), or with --force "
+            'resample, the raw echoes are generated in the BOLD reference, reproducing '
+            "fMRIPrep's processing as recorded in its outputs."
+        ),
+    )
+    g_resample.add_argument(
         '--ignore',
         required=False,
         action='store',
@@ -391,64 +443,42 @@ def _build_parser(**kwargs):
         default=[],
         choices=['slicetiming', 'fmap-jacobian'],
         help=(
-            'Ignore selected aspects of the input dataset to disable corresponding '
-            'parts of the workflow (a space delimited list). These apply when the echoes '
-            "are preprocessed from the raw data, without fMRIPrep's preprocessed echoes "
-            '(from --me-output-echos).\n'
-            ' * slicetiming: Do not correct the echoes for slice timing.\n'
-            ' * fmap-jacobian: Do not modulate the intensities of the echoes by the '
-            'Jacobian of the distortion, when correcting distortions.'
+            'Skip selected processing steps when generating the echoes from the raw BOLD '
+            "series, whatever fMRIPrep's records say (a space delimited list).\n"
+            ' * slicetiming: do not slice-timing correct the raw echoes\n'
+            ' * fmap-jacobian: do not modulate fieldmap correction by the Jacobian'
         ),
     )
-    g_conf.add_argument(
-        '--slice-time-ref',
-        required=False,
-        action='store',
-        default=None,
-        type=_slice_time_ref,
-        help=(
-            'The time of the reference slice to correct BOLD values to, as a fraction of '
-            'acquisition time. 0 indicates the start, 0.5 the midpoint, and 1 the end of '
-            'acquisition. The alias `start` corresponds to 0, and `middle` to 0.5. '
-            'The default value is 0.5, as in fMRIPrep.'
-        ),
-    )
-    g_conf.add_argument(
-        '--output-spaces',
-        nargs='*',
-        action=OutputReferencesAction,
-        help="""\
-Spaces to write the denoised data and tedana's maps in. \
-tedana runs in the native BOLD space (``func``), and its outputs are written there \
-by default. In the anatomical space (``T1w`` or ``anat``) and standard spaces, fMRIPrep's \
-preprocessed data in that space are denoised with tedana's ICA components, as in \
-fMRIPost-AROMA (see --force). Standard spaces may be specified by the form \
-``<SPACE>[:cohort-<label>][:res-<resolution>][...]``, where ``<SPACE>`` is \
-a keyword designating a spatial reference, and may be followed by optional, \
-colon-separated parameters. \
-The transforms to these spaces are read from the fMRIPrep derivatives. \
-For further details, please check out \
-https://fmriprep.readthedocs.io/en/%s/spaces.html"""
-        % (currentv.base_version if is_release else 'latest'),
-    )
-    g_conf.add_argument(
+    g_resample.add_argument(
         '--force',
         required=False,
         action='store',
         nargs='+',
         default=[],
-        choices=['resample', 'fmap-jacobian'],
+        choices=['resample', 'slicetiming', 'fmap-jacobian'],
         help=(
             'Force selected processing choices, overriding automatic selections '
             '(a space delimited list).\n'
-            ' * fmap-jacobian: Modulate the intensities of the echoes by the Jacobian of the '
-            'distortion, when they are preprocessed from the raw data, whatever the field '
-            'map. By default, as in fMRIPrep, they are only modulated for field maps from EPI '
-            'images with opposite phase encoding (PEPOLAR).\n'
-            " * resample: Resample tedana's optimally combined data to each target space of "
-            "--output-spaces, and denoise them there, instead of denoising fMRIPrep's "
-            'preprocessed data in that space. Without it, only the target spaces that lack '
-            "fMRIPrep's data are resampled."
+            ' * resample: generate the echoes from the raw BOLD series even when fMRIPrep '
+            "wrote them, and resample tedana's outputs to every output space instead of "
+            "denoising fMRIPrep's series in that space, so that all outputs come from one "
+            'resampling pipeline\n'
+            ' * slicetiming: slice-timing correct the raw echoes to --slice-time-ref\n'
+            ' * fmap-jacobian: modulate fieldmap correction by the Jacobian'
+        ),
+    )
+    g_resample.add_argument(
+        '--slice-time-ref',
+        required=False,
+        action='store',
+        default=0.5,
+        type=SliceTimeRef,
+        help=(
+            'With --force slicetiming, or when fMRIPrep left no record of its slice-timing '
+            'correction: the time of the reference slice to correct BOLD values to, as a '
+            'fraction of acquisition time. 0 indicates the start, 0.5 the midpoint, and 1 '
+            'the end of acquisition. The alias `start` corresponds to 0, and `middle` to '
+            '0.5. The default value is 0.5.'
         ),
     )
     g_conf.add_argument(
@@ -563,8 +593,10 @@ https://fmriprep.readthedocs.io/en/%s/spaces.html"""
         dest='denoise_method',
         help=(
             'How the rejected ICA components are removed from the optimally combined data. '
-            'A denoised series is written for each method given. '
-            '"nonaggr" (the default) fits all of the components and subtracts the fit of the '
+            'A denoised series is written, in each output space, for each method given. '
+            'By default, as in fMRIPost-AROMA, no denoised series is written: the ICA '
+            'mixing matrix and the classification of the components are. '
+            '"nonaggr" fits all of the components and subtracts the fit of the '
             'rejected ones, as tedana does; "aggr" regresses out the rejected components, '
             'with the variance they share with the accepted ones; "orthaggr" regresses out '
             'the part of the rejected components orthogonal to the accepted ones, '
@@ -578,7 +610,8 @@ https://fmriprep.readthedocs.io/en/%s/spaces.html"""
         help=(
             'Orthogonalize rejected components w.r.t. accepted components prior to denoising, '
             "in tedana's own outputs and report. "
-            'Without --denoising-method, the denoised series is the "orthaggr" one.'
+            'Without --denoising-method, it requests the "orthaggr" denoised series, which '
+            'is how tedana denoises with --tedort.'
         ),
     )
     g_tedana.add_argument(
@@ -784,6 +817,15 @@ def parse_args(args=None, namespace=None):
 
     config.from_dict(settings, init=['nipype'])
 
+    # Consistency checks
+    conflicts = set(config.workflow.force or ()) & set(config.workflow.ignore or ())
+    if conflicts:
+        names = ', '.join(f'`{name}`' for name in sorted(conflicts))
+        parser.error(
+            f'Cannot force and ignore {names} at the same time. '
+            'Remove them from either the `--force` or the `--ignore` option.'
+        )
+
     if not config.execution.notrack:
         import importlib.util
 
@@ -854,12 +896,6 @@ def parse_args(args=None, namespace=None):
         parser.error(
             'The selected working directory is a subdirectory of the input BIDS folder. '
             'Please modify the output path.'
-        )
-
-    if 'fmap-jacobian' in set(config.workflow.force or ()) & set(config.workflow.ignore or ()):
-        parser.error(
-            'Cannot force and ignore fieldmap Jacobian correction. '
-            'Remove `fmap-jacobian` from either the `--force` or the `--ignore` option.'
         )
 
     # Validate raw inputs if running in raw+derivatives mode.
