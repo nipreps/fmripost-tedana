@@ -71,3 +71,7 @@ their signal, and removes the noise components from the optimally combined data.
 The options in the "Options for running tedana" group of the command line
 (see :ref:`Usage`) are passed to *tedana*.
 The ICA uses the master random seed of the run (``--random-seed``).
+
+*tedana*'s figures, its own report and its description of the methods of the run
+are added to the visual report (see :ref:`outputs`).
+

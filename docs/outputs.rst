@@ -54,8 +54,28 @@ Visual Reports
 --------------
 
 *fMRIPost-tedana* outputs summary reports, written to ``<output dir>/sub-<label>.html``.
-For each run, they summarize the classification of the ICA components,
-and show "carpet" plots of the optimally combined data before and after denoising.
+For each run, they show:
+
+- a summary of the classification of the ICA components,
+  with a link to *tedana*'s own report;
+- *tedana*'s figures: "carpet" plots of the optimally combined data before and after
+  denoising, and of the accepted and rejected components, the adaptive mask,
+  the T2* and S0 maps and their distributions, the error of the T2* and S0 fit,
+  and the selection of the number of PCA components;
+- *tedana*'s description of the methods of the run, with its references.
+  Unlike the boilerplate of the report, it includes the numbers of components.
+
+*tedana*'s own report, with the time series, spectrum and maps of each component,
+is copied with its figures and its description of the methods
+(``report.txt`` and ``references.bib``) to::
+
+  sub-<label>/
+    figures/
+      sub-<label>_[specifiers]_tedana/
+        tedana_report.html
+        report.txt
+        references.bib
+        figures/
 
 
 Functional derivatives
@@ -91,3 +111,4 @@ and they describe the combined echoes, so they have no ``echo`` entity::
 
 The non-steady-state volumes at the beginning of each run are not included in
 the BOLD series and component time series.
+

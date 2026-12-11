@@ -5,7 +5,9 @@ sections:
   ordering: session,task,acquisition,ceagent,reconstruction,direction,run,echo
   reportlets:
   - bids: {datatype: figures, desc: tedana, suffix: bold}
-    caption: Classification of the ICA components by tedana.
+    caption: |
+      Classification of the ICA components by tedana.
+      tedana's own report shows the time series, the spectrum and the maps of each component.
     subtitle: Multi-echo denoising with tedana
   - bids: {datatype: figures, desc: carpetOptcom, suffix: bold}
     caption: |
@@ -17,6 +19,48 @@ sections:
       Carpet plot of the optimally combined data, after the components that tedana
       rejected were removed.
     subtitle: Denoised data
+  - bids: {datatype: figures, desc: carpetAccepted, suffix: bold}
+    caption: Carpet plot of the signal of the components that tedana accepted.
+    subtitle: Accepted components
+  - bids: {datatype: figures, desc: carpetRejected, suffix: bold}
+    caption: Carpet plot of the signal of the components that tedana rejected.
+    subtitle: Rejected components
+  - bids: {datatype: figures, desc: adaptiveMask, suffix: bold}
+    caption: |
+      Number of echoes with good signal in each voxel (the adaptive mask).
+      T2* and S0 are estimated from these echoes only.
+    subtitle: Adaptive mask
+  - bids: {datatype: figures, desc: t2starMap, suffix: bold}
+    caption: Map of T2*, estimated from the echoes with good signal in each voxel.
+    subtitle: T2*
+  - bids: {datatype: figures, desc: t2starHistogram, suffix: bold}
+    caption: Distribution of T2* in the brain.
+    subtitle: Distribution of T2*
+  - bids: {datatype: figures, desc: s0Map, suffix: bold}
+    caption: Map of S0, the signal extrapolated to an echo time of zero.
+    subtitle: S0
+  - bids: {datatype: figures, desc: s0Histogram, suffix: bold}
+    caption: Distribution of S0 in the brain.
+    subtitle: Distribution of S0
+  - bids: {datatype: figures, desc: rmseMap, suffix: bold}
+    caption: |
+      Root mean squared error of the fit of T2* and S0 to the echoes, in each voxel.
+      Large errors indicate voxels where the signal does not decay monoexponentially.
+    subtitle: Error of the T2* and S0 fit
+  - bids: {datatype: figures, desc: rmseTimeseries, suffix: bold}
+    caption: Error of the T2* and S0 fit over time, in the brain.
+    subtitle: Error of the fit over time
+  - bids: {datatype: figures, desc: pcaCriteria, suffix: bold}
+    caption: |
+      Criteria to select the number of PCA components, before the ICA.
+    subtitle: Number of PCA components
+  - bids: {datatype: figures, desc: pcaVarianceExplained, suffix: bold}
+    caption: Cumulative variance explained by the PCA components.
+    subtitle: Variance explained by the PCA
+  - bids: {datatype: figures, desc: tedanaMethods, suffix: bold}
+    caption: |
+      tedana's description of the methods of this run, with the numbers of components.
+    subtitle: Methods of tedana
 
 - name: About
   nested: true

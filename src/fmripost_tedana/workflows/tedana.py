@@ -106,7 +106,12 @@ def init_tedana_wf(
     from tedana import __version__ as tedana_version
 
     from fmripost_tedana.interfaces.bids import DerivativesDataSink
-    from fmripost_tedana.interfaces.tedana import Tedana, TedanaSummary
+    from fmripost_tedana.interfaces.tedana import (
+        CopyTedanaReport,
+        Tedana,
+        TedanaMethods,
+        TedanaSummary,
+    )
 
     workflow = Workflow(name=name)
 
@@ -139,6 +144,12 @@ for which {tedpca_desc}, then with an independent component analysis (ICA) \
 The ICA components were classified as BOLD-like or noise with the "{config.workflow.tree}" \
 decision tree, based on the TE-dependence of their signal, and the rejected components were \
 regressed out of the optimally combined data.
+The ICA ran for at most {config.workflow.maxit} iterations, and was restarted with a new \
+seed at most {config.workflow.maxrestart} times if it did not converge or if no component \
+was classified as BOLD-like.
+{_options_desc()}\
+The methods of each run, as described by *tedana* (including the numbers of components), \
+are in the run's section of this report.
 """
 
     inputnode = pe.Node(
@@ -191,39 +202,90 @@ regressed out of the optimally combined data.
         )
         workflow.connect([(tedana, ds_output, [(output, 'in_file')])])
 
+    # tedana's own report, with its figures and its description of the methods
+    copy_report = pe.Node(
+        CopyTedanaReport(
+            output_dir=str(config.execution.output_dir),
+            source_file=bold_file,
+        ),
+        name='copy_report',
+        run_without_submitting=True,
+    )
+    workflow.connect([(tedana, copy_report, [('out_dir', 'out_dir')])])
+
     summary = pe.Node(
         TedanaSummary(echo_times=echo_times, dummy_scans=skip_vols),
         name='summary',
     )
-    workflow.connect([(tedana, summary, [('metrics', 'metrics')])])
+    workflow.connect([
+        (tedana, summary, [('metrics', 'metrics')]),
+        (copy_report, summary, [('report_link', 'report_link')]),
+    ])  # fmt:skip
 
-    ds_report_summary = pe.Node(
-        DerivativesDataSink(
-            base_directory=config.execution.output_dir,
-            source_file=bold_file,
-            datatype='figures',
-            desc='tedana',
-            suffix='bold',
-            extension='.html',
-        ),
-        name='ds_report_summary',
-        run_without_submitting=True,
-    )
-    workflow.connect([(summary, ds_report_summary, [('out_report', 'in_file')])])
+    methods = pe.Node(TedanaMethods(), name='methods')
+    workflow.connect([
+        (tedana, methods, [
+            ('report_txt', 'report_txt'),
+            ('references', 'references'),
+        ]),
+    ])  # fmt:skip
 
-    for carpet, desc in (('carpet_optcom', 'carpetOptcom'), ('carpet_denoised', 'carpetDenoised')):
-        ds_report_carpet = pe.Node(
+    for reportlet, desc in ((summary, 'tedana'), (methods, 'tedanaMethods')):
+        ds_reportlet = pe.Node(
             DerivativesDataSink(
                 base_directory=config.execution.output_dir,
                 source_file=bold_file,
                 datatype='figures',
                 desc=desc,
                 suffix='bold',
-                extension='.svg',
+                extension='.html',
             ),
-            name=f'ds_report_{carpet}',
+            name=f'ds_report_{reportlet.name}',
             run_without_submitting=True,
         )
-        workflow.connect([(tedana, ds_report_carpet, [(carpet, 'in_file')])])
+        workflow.connect([(reportlet, ds_reportlet, [('out_report', 'in_file')])])
+
+    # tedana's figures, which vary with its options (see TEDANA_FIGURES)
+    ds_report_figures = pe.MapNode(
+        DerivativesDataSink(
+            base_directory=config.execution.output_dir,
+            source_file=bold_file,
+            datatype='figures',
+            suffix='bold',
+            extension='.svg',
+        ),
+        iterfield=['in_file', 'desc'],
+        name='ds_report_figures',
+        run_without_submitting=True,
+    )
+    workflow.connect([
+        (tedana, ds_report_figures, [
+            ('figures', 'in_file'),
+            ('figure_descs', 'desc'),
+        ]),
+    ])  # fmt:skip
 
     return workflow
+
+
+def _options_desc():
+    """Describe tedana's options that are off by default, for the boilerplate."""
+    options = []
+    if config.workflow.gscontrol:
+        methods = {
+            'gsr': 'global signal regression',
+            'mir': 'minimum image regression [@kundu2013]',
+        }
+        options.append(
+            'Spatially diffuse noise was removed with '
+            + ' and '.join(methods[method] for method in config.workflow.gscontrol)
+            + '.'
+        )
+
+    if config.workflow.tedort:
+        options.append(
+            'The rejected components were orthogonalized with respect to the accepted '
+            'components before denoising.'
+        )
+
+    return ''.join(f'{option}\n' for option in options)

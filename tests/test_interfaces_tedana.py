@@ -54,9 +54,12 @@ def test_tedana_outputs(tmp_path, monkeypatch):
             registry[description] = fname
 
         (tmp_path / 'tedana' / 'desc-tedana_registry.json').write_text(json.dumps(registry))
-        (tmp_path / 'tedana' / 'tedana_report.html').touch()
+        for fname in ('tedana_report.html', 'report.txt', 'references.bib'):
+            (tmp_path / 'tedana' / fname).touch()
+
         (tmp_path / 'tedana' / 'figures').mkdir()
-        for name in ('carpet_optcom', 'carpet_denoised'):
+        # tedana makes some figures only with some options (e.g., no S0 map here)
+        for name in ('carpet_optcom', 'carpet_denoised', 'adaptive_mask', 'comp_000'):
             (tmp_path / 'tedana' / 'figures' / f'{name}.svg').touch()
 
         assert out_dir == str(tmp_path / 'tedana')
@@ -79,6 +82,109 @@ def test_tedana_outputs(tmp_path, monkeypatch):
     assert call['mask'] is None
     assert all(threads == 1 for threads in call['threads'])
     assert result.outputs.denoised == str(tmp_path / 'tedana' / 'denoised_ts_img.out')
-    assert result.outputs.carpet_optcom == str(
-        tmp_path / 'tedana' / 'figures' / 'carpet_optcom.svg'
+    assert result.outputs.report_txt == str(tmp_path / 'tedana' / 'report.txt')
+    assert result.outputs.references == str(tmp_path / 'tedana' / 'references.bib')
+    # The figures of the visual report that tedana made, in the order of TEDANA_FIGURES
+    assert result.outputs.figure_descs == ['carpetOptcom', 'carpetDenoised', 'adaptiveMask']
+    assert result.outputs.figures == [
+        str(tmp_path / 'tedana' / 'figures' / f'{name}.svg')
+        for name in ('carpet_optcom', 'carpet_denoised', 'adaptive_mask')
+    ]
+
+
+def test_tedana_summary_links_report(tmp_path):
+    from fmripost_tedana.interfaces.tedana import TedanaSummary
+
+    metrics = tmp_path / 'desc-tedana_metrics.tsv'
+    pd.DataFrame(
+        {
+            'Component': ['ICA_00'],
+            'classification': ['accepted'],
+            'variance explained': [30.0],
+        },
+    ).to_csv(metrics, sep='\t', index=False)
+
+    result = TedanaSummary(
+        metrics=str(metrics),
+        echo_times=[0.0118, 0.0284],
+        report_link='sub-01/figures/sub-01_task-rest_tedana/tedana_report.html',
+    ).run(cwd=tmp_path)
+    report = open(result.outputs.out_report).read()
+
+    assert '<a href="sub-01/figures/sub-01_task-rest_tedana/tedana_report.html"' in report
+
+
+def test_tedana_methods(tmp_path):
+    """tedana's methods are shown with their citations formatted, and HTML escaped."""
+    from fmripost_tedana.interfaces.tedana import TedanaMethods
+
+    report_txt = tmp_path / 'report.txt'
+    report_txt.write_text(
+        'TE-dependence analysis was performed \\citep{kundu2012,dupre2021}.\n\n'
+        'Components with p < 0.05 were kept.',
     )
+    references = tmp_path / 'references.bib'
+    references.write_text(
+        '@article{kundu2012,\n'
+        '  author = {Kundu, Prantik and Inati, Souheil J},\n'
+        '  title = {Differentiating BOLD and non-BOLD signals},\n'
+        '  journal = {Neuroimage},\n'
+        '  year = {2012}\n'
+        '}\n'
+        '@article{dupre2021,\n'
+        '  author = {DuPre, Elizabeth and Salo, Taylor},\n'
+        '  title = {TE-dependent analysis of multi-echo fMRI with tedana},\n'
+        '  journal = {Journal of Open Source Software},\n'
+        '  year = {2021}\n'
+        '}\n',
+    )
+
+    result = TedanaMethods(
+        report_txt=str(report_txt),
+        references=str(references),
+    ).run(cwd=tmp_path)
+    report = open(result.outputs.out_report).read()
+
+    assert '(Kundu et al. 2012, DuPre et al. 2021)' in report
+    assert 'citep' not in report
+    assert '<p>Components with p &lt; 0.05 were kept.</p>' in report
+    assert 'Differentiating bold and non-bold signals' in report
+
+
+def test_copy_tedana_report(tmp_path):
+    """tedana's report is copied with its figures, next to the run's reportlets."""
+    from fmripost_tedana.interfaces.tedana import CopyTedanaReport
+
+    out_dir = tmp_path / 'tedana'
+    (out_dir / 'figures').mkdir(parents=True)
+    for fname in ('tedana_report.html', 'report.txt', 'references.bib', 'desc-optcom_bold.nii.gz'):
+        (out_dir / fname).write_text(fname)
+
+    (out_dir / 'figures' / 'comp_000.png').write_text('png')
+    output_dir = tmp_path / 'out'
+    output_dir.mkdir()
+
+    result = CopyTedanaReport(
+        out_dir=str(out_dir),
+        output_dir=str(output_dir),
+        source_file='/data/sub-01_ses-1_task-rest_run-1_part-mag_bold.nii.gz',
+    ).run(cwd=tmp_path)
+
+    report_dir = (
+        output_dir
+        / 'sub-01'
+        / 'ses-1'
+        / 'figures'
+        / 'sub-01_ses-1_task-rest_run-1_part-mag_tedana'
+    )
+    assert result.outputs.report_dir == str(report_dir)
+    assert result.outputs.report_link == (
+        'sub-01/ses-1/figures/sub-01_ses-1_task-rest_run-1_part-mag_tedana/tedana_report.html'
+    )
+    assert sorted(p.relative_to(report_dir).as_posix() for p in report_dir.rglob('*')) == [
+        'figures',
+        'figures/comp_000.png',
+        'references.bib',
+        'report.txt',
+        'tedana_report.html',
+    ]
