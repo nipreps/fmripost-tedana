@@ -1,14 +1,9 @@
 package: fmripost-tedana
 title: Functional report for participant '{subject}' - fMRIPost-tedana
 sections:
-- name: Summary
-  reportlets:
-  - bids: {datatype: figures, desc: summary, suffix: bold}
-
 - name: Functional
   ordering: session,task,acquisition,ceagent,reconstruction,direction,run,echo
   reportlets:
-  - bids: {datatype: figures, desc: summary, suffix: bold}
   - bids: {datatype: figures, desc: tedana, suffix: bold}
     caption: Classification of the ICA components by tedana.
     subtitle: Multi-echo denoising with tedana

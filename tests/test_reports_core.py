@@ -29,10 +29,14 @@ from fmripost_tedana.reports import core
 class _FakeLayout:
     """Minimal stand-in for a BIDSLayout that only answers ``get_sessions``."""
 
-    def __init__(self, sessions):
+    def __init__(self, sessions, task_sessions=None):
         self.sessions = sessions
+        self.task_sessions = task_sessions or {}
 
     def get_sessions(self, subject, **filters):
+        if 'task' in filters:
+            return list(self.task_sessions[subject][filters['task']])
+
         return list(self.sessions[subject])
 
 
@@ -129,6 +133,32 @@ def test_generate_reports_keeps_subject_label(tmp_path, monkeypatch):
     ]
 
 
+def test_generate_reports_uses_task_id_for_sessions(tmp_path, monkeypatch):
+    """Per-session reports cover only the sessions that have the selected task.
+
+    ``--task-id`` overrides the task in ``--bids-filter-file``, as it does when
+    the workflow selects the runs.
+    """
+    layout = _FakeLayout(
+        {'01': ['a', 'b', 'c']},
+        task_sessions={'01': {'rest': ['a', 'b'], 'nback': ['c']}},
+    )
+    monkeypatch.setattr(config.execution, 'layout', layout)
+    monkeypatch.setattr(config.execution, 'aggr_ses_reports', 1)
+    monkeypatch.setattr(config.execution, 'bids_filters', {'task': 'rest'})
+    monkeypatch.setattr(config.execution, 'task_id', 'nback')
+    calls = _record_run_reports(monkeypatch)
+
+    core.generate_reports('01', tmp_path, 'uuid')
+
+    assert [call['out_filename'] for call in calls] == [
+        'sub-01_anat.html',
+        'sub-01_ses-c_func.html',
+    ]
+    # The filters in the configuration are not modified.
+    assert config.execution.bids_filters == {'task': 'rest'}
+
+
 def test_report_specs_show_tedana_reportlets():
     """Subject and functional reports show tedana's reportlets.
 
@@ -154,3 +184,7 @@ def test_report_specs_show_tedana_reportlets():
 
     for spec_name in ('reports-spec.yml', 'reports-spec-anat.yml'):
         assert ('about', 'bold') in _descs(spec_name), spec_name
+        assert ('summary', 'bold') in _descs(spec_name), spec_name
+
+    assert ('about', 'bold') not in _descs('reports-spec-func.yml')
+    assert ('summary', 'bold') not in _descs('reports-spec-func.yml')

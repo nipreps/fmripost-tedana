@@ -130,7 +130,12 @@ def generate_reports(
             # we separate the functional reports per session
             subject_sessions = session_list
             if subject_sessions is None:
-                filters = config.execution.bids_filters or {}
+                # Match the runs the workflow selected: --task-id overrides the
+                # task in --bids-filter-file.
+                filters = {**(config.execution.bids_filters or {})}
+                if config.execution.task_id:
+                    filters['task'] = config.execution.task_id
+
                 subject_sessions = config.execution.layout.get_sessions(
                     subject=subject_label,
                     **filters,
