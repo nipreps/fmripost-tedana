@@ -113,6 +113,17 @@ def test_tedana_options(tmp_path):
     assert opts.gscontrol == ['mir', 'gsr']
 
 
+def test_force(tmp_path):
+    """--force takes fMRIPrep's form, with the choices of fMRIPost-tedana."""
+    assert _parse(tmp_path).force == []
+    assert _parse(tmp_path, '--force', 'resample').force == ['resample']
+    with pytest.raises(SystemExit):
+        _parse(tmp_path, '--force', 'bbr')
+
+    with pytest.raises(SystemExit):
+        _parse(tmp_path, '--force-resample')
+
+
 @pytest.mark.parametrize(
     ('value', 'expected'),
     [

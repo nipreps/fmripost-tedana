@@ -27,7 +27,7 @@ derivatives are given with ``--derivatives``.
    so request the same spaces from *fMRIPrep*.
    For the denoised series to come from data combined as *tedana* combined them,
    run *fMRIPrep* with ``--me-t2s-fit-method`` set to *fMRIPost-tedana*'s ``--fittype``
-   (or see ``--force-resample``).
+   (or see ``--force resample``).
 
 We highly recommend that you validate your dataset with the free, online
 `BIDS Validator <https://bids-standard.github.io/bids-validator/>`_.

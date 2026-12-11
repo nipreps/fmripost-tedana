@@ -747,7 +747,7 @@ def _collect_target_bold(derivatives_dataset, entities, functional_cache, output
     from fmripost_tedana.utils.bids import collect_target_bold
 
     found = {}
-    if config.workflow.force_resample:
+    if 'resample' in (config.workflow.force or ()):
         return found
 
     if output_spaces['anat']:

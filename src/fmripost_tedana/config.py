@@ -610,9 +610,10 @@ class workflow(_Config):
     ``orthaggr``). By default, ``orthaggr`` with :py:attr:`tedort`, else ``nonaggr``."""
     gscontrol = None
     """Additional denoising of spatially diffuse noise by tedana (``mir`` and/or ``gsr``)."""
-    force_resample = False
-    """Denoise tedana's optimally combined data, resampled to each target space, instead of
-    fMRIPrep's preprocessed data in that space."""
+    force = None
+    """Force particular steps for *fMRIPost-tedana*. With ``resample``, denoise tedana's
+    optimally combined data, resampled to each target space, instead of fMRIPrep's
+    preprocessed data in that space."""
     png_cmap = 'coolwarm'
     """Colormap for the figures of tedana's report."""
 

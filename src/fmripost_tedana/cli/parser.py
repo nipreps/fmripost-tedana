@@ -383,7 +383,7 @@ Spaces to write the denoised data and tedana's maps in. \
 tedana runs in the native BOLD space (``func``), and its outputs are written there \
 by default. In the anatomical space (``T1w`` or ``anat``) and standard spaces, fMRIPrep's \
 preprocessed data in that space are denoised with tedana's ICA components, as in \
-fMRIPost-AROMA (see --force-resample). Standard spaces may be specified by the form \
+fMRIPost-AROMA (see --force). Standard spaces may be specified by the form \
 ``<SPACE>[:cohort-<label>][:res-<resolution>][...]``, where ``<SPACE>`` is \
 a keyword designating a spatial reference, and may be followed by optional, \
 colon-separated parameters. \
@@ -393,14 +393,19 @@ https://fmriprep.readthedocs.io/en/%s/spaces.html"""
         % (currentv.base_version if is_release else 'latest'),
     )
     g_conf.add_argument(
-        '--force-resample',
-        action='store_true',
-        default=False,
+        '--force',
+        required=False,
+        action='store',
+        nargs='+',
+        default=[],
+        choices=['resample'],
         help=(
-            "Resample tedana's optimally combined data to each target space of "
+            'Force selected processing choices, overriding automatic selections '
+            '(a space delimited list).\n'
+            " * resample: Resample tedana's optimally combined data to each target space of "
             "--output-spaces, and denoise them there, instead of denoising fMRIPrep's "
-            'preprocessed data in that space. Without this option, the target spaces '
-            "that lack fMRIPrep's data are resampled."
+            'preprocessed data in that space. Without it, only the target spaces that lack '
+            "fMRIPrep's data are resampled."
         ),
     )
     g_conf.add_argument(

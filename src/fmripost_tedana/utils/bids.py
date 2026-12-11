@@ -768,7 +768,7 @@ def fmriprep_combination_warnings(
     consequence = (
         "so the denoised data in the target spaces, which are fMRIPrep's, may not match "
         'the data that the ICA components were estimated from '
-        '(see --force-resample)'
+        '(see --force resample)'
     )
     warnings = []
     if not config_files:

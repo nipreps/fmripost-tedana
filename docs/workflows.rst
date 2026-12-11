@@ -99,7 +99,7 @@ In the anatomical and standard spaces requested with ``--output-spaces``,
 as in *fMRIPost-AROMA*, and *tedana*'s T2* and S0 maps are resampled to its grid
 with ``antsApplyTransforms`` and linear interpolation (see :ref:`outputs`).
 
-With ``--force-resample``, or where *fMRIPrep*'s series is not found,
+With ``--force resample``, or where *fMRIPrep*'s series is not found,
 *tedana*'s optimally combined BOLD series is resampled with *fMRIPrep*'s own resampling
 workflow, and the T2* and S0 maps and the brain mask with ``antsApplyTransforms``,
 in a single step that combines *fMRIPrep*'s coregistration transform and, for standard

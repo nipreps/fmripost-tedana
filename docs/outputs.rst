@@ -159,7 +159,7 @@ when *tedana* removed the global signal (``--gscontrol gsr``),
 or when the configuration file is not found,
 a warning is logged and shown in the summary of the run in the visual report.
 
-With ``--force-resample``, and in the target spaces in which *fMRIPrep*'s preprocessed
+With ``--force resample``, and in the target spaces in which *fMRIPrep*'s preprocessed
 series is not found, *tedana*'s optimally combined series is instead resampled from
 the native BOLD space, and denoised in the target space.
 This series, the T2* and S0 maps, and the brain mask are resampled in a single step,

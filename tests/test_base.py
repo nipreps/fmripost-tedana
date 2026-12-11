@@ -247,10 +247,10 @@ def test_init_single_run_wf_output_spaces(monkeypatch):
 
 
 def test_init_single_run_wf_force_resample(monkeypatch):
-    """With --force-resample, tedana's optimally combined data are resampled everywhere."""
+    """With --force resample, tedana's optimally combined data are resampled everywhere."""
     with mock_config():
         _set_output_spaces('T1w MNI152NLin6Asym:res-2', monkeypatch)
-        monkeypatch.setattr(config.workflow, 'force_resample', True)
+        monkeypatch.setattr(config.workflow, 'force', ['resample'])
         # A method given twice is used once
         monkeypatch.setattr(config.workflow, 'denoise_method', ['aggr', 'orthaggr', 'aggr'])
         run_wf = init_single_run_wf(collect_bold_files('01')['bold'][0])
