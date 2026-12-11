@@ -5,14 +5,14 @@ import json
 import pytest
 
 from fmripost_tedana.utils.bids import (
-    check_output_spaces,
-    collect_derivatives,
+    collect_echoes,
+    fmriprep_combination_warnings,
+    get_echo_times,
     write_derivative_description,
 )
-from fmripost_tedana.utils.utils import update_dict
 
 
-def _make_fmriprep_derivatives(root):
+def _make_fmriprep_derivatives(root, files=()):
     """Write a minimal fMRIPrep-like derivatives dataset with empty files."""
     root.mkdir(parents=True)
     (root / 'dataset_description.json').write_text(
@@ -25,13 +25,6 @@ def _make_fmriprep_derivatives(root):
             }
         )
     )
-    files = [
-        'sub-01/anat/sub-01_dseg.nii.gz',
-        'sub-01/func/sub-01_task-rest_space-MNI152NLin6Asym_res-2_desc-preproc_bold.nii.gz',
-        'sub-01/func/sub-01_task-rest_space-MNI152NLin6Asym_res-2_desc-brain_mask.nii.gz',
-        'sub-01/func/sub-01_task-rest_desc-confounds_timeseries.tsv',
-        'sub-01/func/sub-01_task-rest_from-orig_to-boldref_mode-image_desc-hmc_xfm.txt',
-    ]
     for fname in files:
         path = root / fname
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -40,197 +33,74 @@ def _make_fmriprep_derivatives(root):
     return root
 
 
-def test_collect_derivatives_from_path(tmp_path):
-    """Build the layout from a path, using the io_spec config.
+def _echoes(prefix, n_echoes):
+    return [f'sub-01/func/{prefix}_echo-{echo}_desc-preproc_bold.nii.gz' for echo in n_echoes]
 
-    The io_spec entities are registered alongside PyBIDS's built-in configs,
-    so any entity they share (e.g., segmentation in PyBIDS >= 0.22) must not
-    be registered twice.
-    """
-    deriv_dir = _make_fmriprep_derivatives(tmp_path / 'fmriprep')
 
-    derivs = collect_derivatives(
-        raw_dataset=None,
-        derivatives_dataset=deriv_dir,
-        entities={'subject': '01', 'task': 'rest'},
-        fieldmap_id=None,
+def test_collect_echoes_numeric_order(tmp_path):
+    """Echoes are sorted by run and echo number, not lexically."""
+    echoes = _echoes('sub-01_task-rest', range(1, 12))
+    root = _make_fmriprep_derivatives(
+        tmp_path / 'fmriprep',
+        [
+            *echoes,
+            *_echoes('sub-01_task-rest_run-2', (1, 2)),
+            # Not in the BOLD reference, or not preprocessed echoes
+            'sub-01/func/sub-01_task-rest_echo-1_space-T1w_desc-preproc_bold.nii.gz',
+            'sub-01/func/sub-01_task-rest_desc-preproc_bold.nii.gz',
+        ],
     )
+    found = collect_echoes([root], {'subject': '01', 'task': 'rest', 'run': None})
+    assert found == [str(root / echo) for echo in echoes]
 
-    func_dir = deriv_dir / 'sub-01' / 'func'
-    assert derivs['bold_mni152nlin6asym'] == str(
-        func_dir / 'sub-01_task-rest_space-MNI152NLin6Asym_res-2_desc-preproc_bold.nii.gz'
-    )
-    assert derivs['bold_mask_mni152nlin6asym'] == str(
-        func_dir / 'sub-01_task-rest_space-MNI152NLin6Asym_res-2_desc-brain_mask.nii.gz'
-    )
-    assert derivs['bold_confounds'] == str(
-        func_dir / 'sub-01_task-rest_desc-confounds_timeseries.tsv'
-    )
-    assert derivs['bold_hmc'] == str(
-        func_dir / 'sub-01_task-rest_from-orig_to-boldref_mode-image_desc-hmc_xfm.txt'
-    )
-    assert derivs['anat_dseg'] == str(deriv_dir / 'sub-01' / 'anat' / 'sub-01_dseg.nii.gz')
-    assert derivs['bold_mask_native'] is None
+    found = collect_echoes([root], {'subject': '01'})
+    assert len(found) == 13
+    assert found[-2:] == [str(root / echo) for echo in _echoes('sub-01_task-rest_run-2', (1, 2))]
 
 
-def _touch(root, files):
-    for fname in files:
-        path = root / fname
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.touch()
+def test_collect_echoes_first_dataset(tmp_path):
+    """The echoes come from the first dataset that has any."""
+    empty = _make_fmriprep_derivatives(tmp_path / 'anat_only', ['sub-01/anat/sub-01_dseg.nii.gz'])
+    first = _make_fmriprep_derivatives(tmp_path / 'first', _echoes('sub-01_task-rest', (1, 2)))
+    second = _make_fmriprep_derivatives(tmp_path / 'second', _echoes('sub-01_task-rest', (1, 2)))
+    found = collect_echoes([empty, first, second], {'subject': '01'})
+    assert found == [str(first / echo) for echo in _echoes('sub-01_task-rest', (1, 2))]
+    assert collect_echoes([empty], {'subject': '01'}) == []
 
 
-def _spaces():
-    from niworkflows.utils.spaces import Reference, SpatialReferences
+def test_get_echo_times_from_layout(tmp_path):
+    """Without an echo time in the sidecar, the layouts' metadata are read."""
 
-    return SpatialReferences([Reference('MNI152NLin6Asym', {'res': '2'})])
+    class Layout:
+        def get_metadata(self, fname):
+            if fname.endswith('echo-2_bold.nii.gz'):
+                return {'EchoTime': 0.03}
 
+            raise KeyError(fname)
 
-@pytest.mark.parametrize(
-    'fmap_xfm',
-    [
-        # fMRIPrep < 25
-        'sub-01_task-rest_from-boldref_to-auto00000_mode-image_xfm.txt',
-        # Current fMRIPrep
-        'sub-01_task-rest_from-run_to-auto00000_mode-image_desc-fmap_xfm.txt',
-    ],
-)
-@pytest.mark.parametrize(
-    'coreg_xfm',
-    [
-        'sub-01_task-rest_from-boldref_to-T1w_mode-image_desc-coreg_xfm.txt',
-        # Coregistration transforms without a desc entity
-        'sub-01_task-rest_from-boldref_to-T1w_mode-image_xfm.txt',
-        'sub-01_task-rest_from-run_to-T1w_mode-image_xfm.txt',
-    ],
-)
-def test_collect_derivatives_fmap_xfm(tmp_path, fmap_xfm, coreg_xfm):
-    """Find the run's field-map transform without knowing the field map's ID."""
-    deriv_dir = _make_fmriprep_derivatives(tmp_path / 'fmriprep')
-    func_dir = deriv_dir / 'sub-01' / 'func'
-    _touch(func_dir, [fmap_xfm, coreg_xfm])
-
-    derivs = collect_derivatives(
-        raw_dataset=None,
-        derivatives_dataset=deriv_dir,
-        entities={'subject': '01', 'task': 'rest'},
-        fieldmap_id=None,
-    )
-
-    assert derivs['boldref2fmap'] == str(func_dir / fmap_xfm)
+    echo_1 = tmp_path / 'sub-01_task-rest_echo-1_bold.nii.gz'
+    echo_2 = tmp_path / 'sub-01_task-rest_echo-2_bold.nii.gz'
+    echo_1.with_name('sub-01_task-rest_echo-1_bold.json').write_text('{"EchoTime": 0.015}')
+    assert get_echo_times([echo_1, echo_2], layouts=[Layout()]) == [0.015, 0.03]
+    with pytest.raises(ValueError, match='Echo time'):
+        get_echo_times([echo_2])
 
 
-def test_collect_derivatives_spaces_without_transforms(tmp_path):
-    """BOLD data in the output space need no anatomical transforms."""
-    deriv_dir = _make_fmriprep_derivatives(tmp_path / 'fmriprep')
-
-    derivs = collect_derivatives(
-        raw_dataset=None,
-        derivatives_dataset=deriv_dir,
-        entities={'subject': '01', 'task': 'rest'},
-        fieldmap_id=None,
-        spaces=_spaces(),
-    )
-
-    assert derivs['bold_outputspaces'] == [derivs['bold_mni152nlin6asym']]
-    assert derivs['anat2outputspaces_xfm'] == [None]
-    check_output_spaces(derivs, _spaces())
-
-
-def test_check_output_spaces_across_datasets(tmp_path):
-    """Transforms may come from another derivatives dataset than the BOLD data."""
-    func_dir = tmp_path / 'fmriprep'
-    anat_dir = tmp_path / 'smriprep'
-    for root in (func_dir, anat_dir):
-        root.mkdir(parents=True, exist_ok=True)
-        (root / 'dataset_description.json').write_text(
-            json.dumps({'Name': root.name, 'BIDSVersion': '1.10.0', 'DatasetType': 'derivative'}),
-        )
-
-    _touch(func_dir, ['sub-01/func/sub-01_task-rest_desc-confounds_timeseries.tsv'])
-    _touch(anat_dir, ['sub-01/anat/sub-01_from-T1w_to-MNI152NLin6Asym_mode-image_xfm.h5'])
-
-    kwargs = {
-        'raw_dataset': None,
-        'entities': {'subject': '01', 'task': 'rest'},
-        'fieldmap_id': None,
-        'spaces': _spaces(),
+def test_fmriprep_combination_warnings_disagreement():
+    """fMRIPrep runs that disagree on the fit leave it undetermined."""
+    configs = {
+        'a': {'workflow': {'me_t2s_fit_method': 'curvefit'}},
+        'b': {'workflow': {'me_t2s_fit_method': 'loglin'}},
     }
-    func_derivs = collect_derivatives(derivatives_dataset=func_dir, **kwargs)
-    with pytest.raises(ValueError, match='Neither BOLD data nor transforms'):
-        check_output_spaces(func_derivs, _spaces())
-
-    derivs = update_dict(func_derivs, collect_derivatives(derivatives_dataset=anat_dir, **kwargs))
-    assert derivs['anat2outputspaces_xfm'] == [
-        str(anat_dir / 'sub-01' / 'anat' / 'sub-01_from-T1w_to-MNI152NLin6Asym_mode-image_xfm.h5')
-    ]
-    check_output_spaces(derivs, _spaces())
+    (warning,) = fmriprep_combination_warnings(configs, fittype='loglin', combmode='t2s')
+    assert warning.startswith("fMRIPrep's T2* fit method could not be determined")
 
 
-def test_check_output_spaces_split_routes(tmp_path):
-    """Each space may be reached by its own route, from its own dataset.
-
-    fMRIPrep has the BOLD data in one space, and sMRIPrep has the transform to another.
-    """
-    from niworkflows.utils.spaces import Reference, SpatialReferences
-
-    spaces = SpatialReferences(
-        [Reference('MNI152NLin6Asym', {'res': '2'}), Reference('MNI152NLin2009cAsym')],
-    )
-    func_dir = _make_fmriprep_derivatives(tmp_path / 'fmriprep')
-    anat_dir = tmp_path / 'smriprep'
-    anat_dir.mkdir()
-    (anat_dir / 'dataset_description.json').write_text(
-        json.dumps({'Name': 'smriprep', 'BIDSVersion': '1.10.0', 'DatasetType': 'derivative'}),
-    )
-    xfm = anat_dir / 'sub-01' / 'anat' / 'sub-01_from-T1w_to-MNI152NLin2009cAsym_mode-image_xfm.h5'
-    _touch(anat_dir, [xfm.relative_to(anat_dir)])
-
-    kwargs = {
-        'raw_dataset': None,
-        'entities': {'subject': '01', 'task': 'rest'},
-        'fieldmap_id': None,
-        'spaces': spaces,
-    }
-    func_derivs = collect_derivatives(derivatives_dataset=func_dir, **kwargs)
-    with pytest.raises(ValueError, match='output spaces: MNI152NLin2009cAsym'):
-        check_output_spaces(func_derivs, spaces)
-
-    derivs = update_dict(func_derivs, collect_derivatives(derivatives_dataset=anat_dir, **kwargs))
-    bold = func_dir / 'sub-01' / 'func'
-    assert derivs['bold_outputspaces'] == [
-        str(bold / 'sub-01_task-rest_space-MNI152NLin6Asym_res-2_desc-preproc_bold.nii.gz'),
-        None,
-    ]
-    assert derivs['anat2outputspaces_xfm'] == [None, str(xfm)]
-    check_output_spaces(derivs, spaces)
-
-
-def test_collect_derivatives_raw_multi_echo(tmp_path):
-    """The echoes of one raw multi-echo run are collected together."""
-    raw_dir = tmp_path / 'raw'
-    raw_dir.mkdir()
-    (raw_dir / 'dataset_description.json').write_text(
-        json.dumps({'Name': 'raw', 'BIDSVersion': '1.10.0'}),
-    )
-    echoes = [f'sub-01/func/sub-01_task-rest_echo-{i}_bold.nii.gz' for i in (1, 2, 3)]
-    _touch(raw_dir, [*echoes, 'sub-01/func/sub-01_task-other_bold.nii.gz'])
-
-    derivs = collect_derivatives(
-        raw_dataset=raw_dir,
-        derivatives_dataset=None,
-        entities={'subject': '01', 'task': 'rest'},
-        fieldmap_id=None,
-    )
-    assert derivs['bold_raw'] == [str(raw_dir / echo) for echo in echoes]
-
-    with pytest.raises(ValueError, match='Multiple files found'):
-        collect_derivatives(
-            raw_dataset=raw_dir,
-            derivatives_dataset=None,
-            entities={'subject': '01'},
-            fieldmap_id=None,
-        )
+def test_fmriprep_combination_warnings_unrecorded_fit():
+    """A configuration without the fit method leaves it undetermined."""
+    configs = {'a': {'workflow': {}}}
+    (warning,) = fmriprep_combination_warnings(configs, fittype='curvefit', combmode='t2s')
+    assert warning.startswith("fMRIPrep's T2* fit method could not be determined")
 
 
 def test_write_derivative_description_dataset_links(tmp_path):

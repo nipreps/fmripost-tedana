@@ -26,22 +26,25 @@ fMRIPost-tedana workflows
 
 .. autofunction:: init_fmripost_tedana_wf
 .. autofunction:: init_single_subject_wf
+.. autofunction:: collect_bold_files
 .. autofunction:: init_single_run_wf
 
 """
 
-import os
 import re
 import sys
-from collections import defaultdict
 from copy import deepcopy
+from pathlib import Path
 
 import yaml
 from nipype.pipeline import engine as pe
 from packaging.version import Version
 
 from fmripost_tedana import config
-from fmripost_tedana.utils.utils import _get_wf_name, update_dict
+from fmripost_tedana.utils.utils import _get_wf_name
+from fmripost_tedana.workflows.runs import bold_filters, clean_datasinks, get_nss
+
+__all__ = ['bold_filters', 'clean_datasinks', 'collect_bold_files', 'get_nss']
 
 
 def init_fmripost_tedana_wf():
@@ -117,7 +120,7 @@ def init_single_subject_wf(subject_id: str):
 
     from fmripost_tedana.interfaces.bids import DerivativesDataSink
     from fmripost_tedana.interfaces.reportlets import AboutSummary, SubjectSummary
-    from fmripost_tedana.utils.bids import drop_echo
+    from fmripost_tedana.utils.collect import drop_echo
 
     spaces = config.workflow.spaces
 
@@ -147,34 +150,34 @@ It is released under the
 ### References
 
 """
-    subject_data = collect_bold_files(subject_id)
+    bold_files = collect_bold_files(subject_id)
 
     # Make sure we always go through these two checks
-    if not subject_data['bold']:
+    if not bold_files:
         task_id = config.execution.task_id
         raise RuntimeError(
-            f'No BOLD images found for participant {subject_id} and '
+            f'No multi-echo BOLD images found for participant {subject_id} and '
             f'task {task_id if task_id else "<all>"}. '
-            'All workflows require BOLD images. '
+            'fMRIPost-tedana requires multi-echo BOLD images. '
             f'Please check your BIDS filters: {config.execution.bids_filters}.'
         )
 
     config.loggers.workflow.info(
-        f'Collected subject data:\n{yaml.dump(subject_data, default_flow_style=False, indent=4)}',
+        f'Collected BOLD runs:\n{yaml.dump(bold_files, default_flow_style=False, indent=4)}',
     )
 
     bids_info = pe.Node(
         BIDSInfo(
             bids_dir=config.execution.bids_dir,
             bids_validate=False,
-            in_file=subject_data['bold'][0],
+            in_file=bold_files[0],
         ),
         name='bids_info',
     )
 
     summary = pe.Node(
         SubjectSummary(
-            bold=subject_data['bold'],
+            bold=bold_files,
             std_spaces=spaces.get_spaces(nonstandard=False),
             nstd_spaces=spaces.get_spaces(standard=False),
         ),
@@ -191,7 +194,7 @@ It is released under the
 
     ds_report_summary = pe.Node(
         DerivativesDataSink(
-            source_file=drop_echo(subject_data['bold'][0]),
+            source_file=drop_echo(bold_files[0]),
             base_directory=config.execution.output_dir,
             desc='summary',
             datatype='figures',
@@ -203,7 +206,7 @@ It is released under the
 
     ds_report_about = pe.Node(
         DerivativesDataSink(
-            source_file=drop_echo(subject_data['bold'][0]),
+            source_file=drop_echo(bold_files[0]),
             base_directory=config.execution.output_dir,
             desc='about',
             datatype='figures',
@@ -218,695 +221,365 @@ It is released under the
     func_pre_desc = f"""
 Functional data postprocessing
 
-: For each of the {len(subject_data['bold'])} BOLD runs found per subject
+: For each of the {len(bold_files)} BOLD runs found per subject
 (across all tasks and sessions), the following postprocessing was performed.
 """
     workflow.__desc__ += func_pre_desc
 
-    for bold_file in subject_data['bold']:
+    for bold_file in bold_files:
         single_run_wf = init_single_run_wf(bold_file)
         workflow.add_nodes([single_run_wf])
 
     return clean_datasinks(workflow)
 
 
-def bold_filters(subject_id: str) -> dict:
-    """Build the BIDS filters that select a subject's BOLD runs.
+def collect_bold_files(subject_id: str) -> list[str]:
+    """List the multi-echo BOLD runs of a subject to denoise, one file per run.
 
-    ``--bids-filter-file`` filters are combined with the subject and, when given,
-    ``--task-id``. If both set the task, ``--task-id`` wins, so the command line
-    can narrow a shared filter file without editing it.
-    The filters in the configuration are not modified.
+    In raw+derivatives mode (``--derivatives``), there is one run per raw multi-echo BOLD
+    series, listed by its first echo (see
+    :func:`~fmripost_tedana.workflows.runs.collect_bold_files`); single-echo runs are
+    skipped. In derivatives-only mode, there is one run per series of fMRIPrep's
+    preprocessed echoes in the BOLD reference, listed by its first echo
+    (see :func:`~fmripost_tedana.utils.bids.collect_echoes`).
+    Both are restricted by :func:`~fmripost_tedana.workflows.runs.bold_filters`.
     """
-    filters = {**(config.execution.bids_filters or {}), 'subject': subject_id}
-    task_id = config.execution.task_id
-    if task_id:
-        if filters.get('task') not in (None, task_id):
-            config.loggers.workflow.warning(
-                f'--task-id {task_id!r} overrides the task filter in --bids-filter-file '
-                f'({filters["task"]!r}).'
-            )
-
-        filters['task'] = task_id
-
-    return filters
-
-
-def collect_bold_files(subject_id: str) -> dict:
-    """Collect the BOLD runs of a subject to postprocess.
-
-    A multi-echo run is listed once, by its first echo
-    (see :func:`~fmripost_tedana.utils.bids.first_echoes`).
-    In raw+derivatives mode (``--derivatives``), there is one run per raw BOLD series.
-    In derivatives-only mode, there is one run per series of preprocessed echoes
-    in the native BOLD space (see :func:`~fmripost_tedana.utils.bids.collect_echoes`).
-    Both are restricted by :func:`bold_filters`.
-
-    Returns the collected data, with the list of BOLD runs under the ``'bold'`` key.
-    """
-    from bids.layout import parse_file_entities
-    from bids.utils import listify
-
-    from fmripost_tedana.utils.bids import collect_derivatives, collect_echoes, first_echoes
-
-    filters = bold_filters(subject_id)
+    from fmripost_tedana.utils.bids import collect_echoes
+    from fmripost_tedana.utils.collect import first_echoes, run_echoes
+    from fmripost_tedana.workflows import runs
 
     if config.execution.derivatives:
-        config.loggers.workflow.info('Raw+derivatives workflow mode enabled')
-        subject_data = collect_derivatives(
-            raw_dataset=config.execution.layout,
-            derivatives_dataset=None,
-            entities=filters,
-            fieldmap_id=None,
-            allow_multiple=True,
-            spaces=None,
-        )
-        bold_runs = first_echoes(listify(subject_data['bold_raw']))
+        bold_files = runs.collect_bold_files(subject_id)
         # tedana only denoises multi-echo runs
-        single_echo = [f for f in bold_runs if 'echo' not in parse_file_entities(str(f))]
+        single_echo = [bold_file for bold_file in bold_files if len(run_echoes(bold_file)) < 2]
         if single_echo:
             config.loggers.workflow.warning(
                 'Skipping single-echo BOLD runs: '
-                f'{", ".join(os.path.basename(f) for f in single_echo)}'
+                f'{", ".join(Path(bold_file).name for bold_file in single_echo)}'
             )
 
-        subject_data['bold'] = [f for f in bold_runs if f not in single_echo]
-        return subject_data
+        return [bold_file for bold_file in bold_files if bold_file not in single_echo]
 
     config.loggers.workflow.info('Derivatives-only workflow mode enabled')
-    subject_data = collect_derivatives(
-        raw_dataset=None,
-        derivatives_dataset=config.execution.layout,
-        entities=filters,
-        fieldmap_id=None,
-        allow_multiple=True,
-        spaces=None,
-    )
-    # tedana denoises the echoes in the native BOLD space
-    subject_data['bold'] = first_echoes(collect_echoes(config.execution.layout, filters))
-    return subject_data
+    echoes = collect_echoes([Path(config.execution.bids_dir)], bold_filters(subject_id))
+    return first_echoes(echoes)
 
 
 def init_single_run_wf(bold_file):
     """Set up a single-run workflow for fMRIPost-tedana.
 
-    The preprocessed echoes of the run, in the native BOLD space, its brain mask and
-    its confounds are collected from the derivatives, and denoised with tedana
-    (see :func:`~fmripost_tedana.workflows.tedana.init_tedana_wf`).
-    tedana's outputs are then resampled to the requested output spaces with fMRIPrep's
-    transforms (see :func:`~fmripost_tedana.workflows.resampling.init_tedana_resample_wf`).
+    The run's inputs are collected from the fMRIPrep derivatives with *nipost*
+    (:func:`~fmripost_tedana.utils.collect.collect_run`). tedana denoises the echoes of
+    the run in its BOLD reference (``func``): fMRIPrep's preprocessed echoes, or else the
+    raw echoes, generated as fMRIPrep would have
+    (:mod:`~fmripost_tedana.workflows.echoes`).
+    tedana's outputs are then written in each output space
+    (:mod:`~fmripost_tedana.workflows.outputs`).
+
+    ``bold_file`` is the first echo of the run: raw in raw+derivatives mode, or fMRIPrep's
+    preprocessed echo in derivatives-only mode. Outputs and workflows are named without
+    the ``echo`` entity.
     """
+    from fmriprep.utils.misc import estimate_bold_mem_usage
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
 
-    from fmripost_tedana.utils.bids import (
-        collect_derivatives,
-        collect_echoes,
-        collect_raw_echoes,
-        dataset_root,
-        drop_echo,
-        fmriprep_combination_warnings,
-        get_echo_times,
-        run_entities,
+    from fmripost_tedana.utils import fmriprep_records as records
+    from fmripost_tedana.utils.bids import fmriprep_combination_warnings, get_echo_times
+    from fmripost_tedana.utils.collect import collect_run, drop_echo
+    from fmripost_tedana.utils.planning import get_output_spaces
+    from fmripost_tedana.workflows.echoes import init_raw_echoes_wf, select_echoes
+    from fmripost_tedana.workflows.outputs import (
+        init_cifti_outputs_wf,
+        init_space_outputs_wf,
+        plan_outputs,
     )
-    from fmripost_tedana.workflows.tedana import init_tedana_wf
+    from fmripost_tedana.workflows.runs import (
+        absorb_desc,
+        fmriprep_dirs,
+        log_run_inputs,
+        resolve_generation,
+        warn_or_raise,
+    )
+    from fmripost_tedana.workflows.tedana import denoising_methods, init_tedana_wf
+
+    output_spaces = get_output_spaces(config.workflow.spaces)
+    has_raw_bold = bool(config.execution.derivatives)
+    force_resample = 'resample' in (config.workflow.force or ())
 
     # Outputs describe the combined series of the run, which has no echo,
-    # in the native BOLD space, which has no space entity
+    # in the BOLD reference, which has no space entity
     name_source = re.sub(r'_(space|res|desc)-[a-zA-Z0-9]+(?=_)', '', drop_echo(bold_file))
+    run_name = Path(name_source).name
 
     workflow = Workflow(name=_get_wf_name(name_source, 'single_run'))
     workflow.__desc__ = ''
 
-    # Only the entities that identify the run, so neither entities of other runs
-    # nor those of this file (e.g., echo-1) leak into derivative queries
-    entities = run_entities(bold_file)
-
-    # tedana denoises the data in the native BOLD space, so no output spaces are searched
-    functional_cache = defaultdict(list, {})
-    if config.execution.derivatives:
-        derivatives_datasets = list(config.execution.derivatives.values())
-        functional_cache = collect_derivatives(
-            raw_dataset=config.execution.layout,
-            derivatives_dataset=None,
-            entities=entities,
-            fieldmap_id=None,
-            allow_multiple=False,
-            spaces=None,
-        )
-        for deriv_dir in derivatives_datasets:
-            functional_cache = update_dict(
-                functional_cache,
-                collect_derivatives(
-                    raw_dataset=None,
-                    derivatives_dataset=deriv_dir,
-                    entities=entities,
-                    fieldmap_id=None,
-                    allow_multiple=False,
-                    spaces=None,
-                ),
-            )
-
-    else:
-        derivatives_datasets = [config.execution.layout]
-        functional_cache.update(
-            collect_derivatives(
-                raw_dataset=None,
-                derivatives_dataset=config.execution.layout,
-                entities=entities,
-                fieldmap_id=None,
-                allow_multiple=False,
-                spaces=None,
-            ),
-        )
-
-    # The echoes come from the first derivatives dataset that has them
-    echo_files = []
-    for derivatives_dataset in derivatives_datasets:
-        echo_files = collect_echoes(derivatives_dataset, entities)
-        if len(echo_files) > 1:
-            break
-
-    # Without them, the raw echoes are preprocessed with the transforms of the first
-    # derivatives dataset that has fMRIPrep's head-motion transforms of the run
-    raw_echoes = []
-    if len(echo_files) < 2 and config.execution.derivatives:
-        raw_echoes = collect_raw_echoes(config.execution.layout, entities)
-        for derivatives_dataset in derivatives_datasets:
-            echo_cache = collect_derivatives(
-                raw_dataset=None,
-                derivatives_dataset=derivatives_dataset,
-                entities=entities,
-                fieldmap_id=None,
-                allow_multiple=False,
-                spaces=None,
-            )
-            if echo_cache['bold_hmc']:
-                break
-
-    if len(raw_echoes) > 1 and not echo_cache['bold_hmc']:
-        raise ValueError(
-            f"fMRIPrep's preprocessed echoes of {os.path.basename(name_source)} were not "
-            'found, and neither were its head-motion transforms, to preprocess the raw '
-            'echoes with. Run fMRIPrep with --me-output-echos, or keep its transforms.'
-        )
-
-    if len(echo_files) < 2 and len(raw_echoes) < 2:
-        raise ValueError(
-            f'tedana needs the preprocessed echoes of a multi-echo run, but {len(echo_files)} '
-            f'were found for {os.path.basename(name_source)}. '
-            'Run fMRIPrep with --me-output-echos to write them, or give the raw dataset '
-            "and fMRIPrep's derivatives (--derivatives) to preprocess the raw echoes."
-        )
-
-    if raw_echoes and len(echo_files) < 2:
-        echo_files = raw_echoes
-        functional_cache['bold_raw'] = raw_echoes
-    else:
-        raw_echoes = []
-        functional_cache['bold_echos'] = echo_files
-
-    if len(derivatives_datasets) > 1:
-        # The mask, confounds and transforms must come from the same preprocessing
-        # as the echoes
-        echo_cache = collect_derivatives(
-            raw_dataset=None,
-            derivatives_dataset=derivatives_dataset,
-            entities=entities,
-            fieldmap_id=None,
-            allow_multiple=False,
-            spaces=None,
-        )
-        for key in (
-            'bold_mask_native',
-            'bold_confounds',
-            'boldref2anat',
-            'bold_hmc',
-            'boldref2fmap',
-        ):
-            functional_cache[key] = echo_cache[key]
-
-    if not functional_cache['bold_mask_native']:
-        raise ValueError(f'No brain mask in the native BOLD space found for {name_source}.')
-
-    # The anatomical derivatives, for the output spaces and the carpet plots,
-    # from those of the echoes' preprocessing first
-    output_spaces = get_output_spaces()
-    functional_cache.update(
-        _collect_anatomical(
-            functional_cache,
-            output_spaces,
-            entities,
-            sorted(derivatives_datasets, key=lambda dataset: dataset is not derivatives_dataset),
-        ),
+    datasets = fmriprep_dirs()
+    run_inputs = collect_run(
+        bold_file,
+        fmriprep_dirs=datasets,
+        references=output_spaces,
+        cifti_density=config.workflow.cifti_output or None,
+        filters=config.execution.bids_filters,
     )
+    log_run_inputs(run_inputs)
 
-    check_resampling_inputs(functional_cache, output_spaces)
+    if not run_inputs.bold_mask:
+        raise ValueError(
+            f"fMRIPrep's brain mask in the BOLD reference of {run_name} was not found."
+        )
 
-    config.loggers.workflow.info(
-        (
-            f'Collected run data for {os.path.basename(bold_file)}:\n'
-            f'{yaml.dump(functional_cache, default_flow_style=False, indent=4)}'
-        ),
-    )
+    plans = plan_outputs(run_inputs, output_spaces, force_resample=force_resample)
+
+    cifti_density = config.workflow.cifti_output
+    if cifti_density and not run_inputs.cifti:
+        raise ValueError(
+            f'fMRIPrep wrote no CIFTI dense time series at {cifti_density} grayordinates for '
+            f'{run_name}. fMRIPost-tedana cannot generate CIFTI outputs: run fMRIPrep with '
+            f'--cifti-output {cifti_density}, or drop --cifti-output.'
+        )
 
     if config.workflow.dummy_scans is not None:
         skip_vols = config.workflow.dummy_scans
+    elif run_inputs.confounds:
+        skip_vols = get_nss(run_inputs.confounds)
     else:
-        if not functional_cache['bold_confounds']:
-            raise ValueError(
-                'No confounds detected. '
-                'Automatical dummy scan detection cannot be performed. '
-                'Please set the `--dummy-scans` flag explicitly.'
-            )
-        skip_vols = get_nss(functional_cache['bold_confounds'])
+        raise ValueError(
+            f'fMRIPrep wrote no confounds for {run_name}, so the number of '
+            'non-steady-state volumes cannot be detected. Set --dummy-scans.'
+        )
 
-    layouts = [config.execution.layout]
-    echo_times = get_echo_times(echo_files, layouts=layouts)
+    echo_files, generate_echoes = select_echoes(
+        bold_file,
+        run_inputs=run_inputs,
+        fmriprep_dirs=datasets,
+        has_raw_bold=has_raw_bold,
+        force_resample=force_resample,
+    )
+    echo_times = get_echo_times(echo_files, layouts=[config.execution.layout])
+    mem_gb = estimate_bold_mem_usage(echo_files[0])[1]
 
     tedana_wf = init_tedana_wf(
         bold_file=name_source,
         echo_times=echo_times,
         skip_vols=skip_vols,
         mem_gb=_tedana_mem_gb(echo_files),
-        native_outputs=output_spaces['native'],
+        native_outputs=any(plan.kind == 'func' for plan in plans),
     )
-    tedana_wf.inputs.inputnode.bold_mask = functional_cache['bold_mask_native']
-    workflow.add_nodes([tedana_wf])
+    tedana_wf.inputs.inputnode.bold_mask = run_inputs.bold_mask
     run_warnings = []
-    if raw_echoes:
-        run_warnings += init_echo_preproc(
-            workflow,
-            tedana_wf,
-            functional_cache=functional_cache,
-            derivatives_dataset=derivatives_dataset,
-            entities=entities,
-            echo_files=echo_files,
-            skip_vols=skip_vols,
+    if generate_echoes:
+        metadata = [config.execution.layout.get_metadata(echo_file) for echo_file in echo_files]
+        generation = resolve_generation(
+            bold_file=echo_files[0],
+            metadata=metadata[0],
+            run_inputs=run_inputs,
+            fmriprep_dirs=datasets,
         )
+        raw_echoes_wf = init_raw_echoes_wf(
+            echo_files=echo_files,
+            metadata=metadata,
+            generation=generation,
+            run_inputs=run_inputs,
+            omp_nthreads=config.nipype.omp_nthreads,
+            reason=(
+                'as requested with `--force resample`'
+                if force_resample
+                else "*fMRIPrep*'s preprocessed echoes were not available"
+            ),
+        )
+        absorb_desc(workflow, raw_echoes_wf)
+        workflow.connect([
+            (raw_echoes_wf, tedana_wf, [('outputnode.echo_files', 'inputnode.echo_files')]),
+        ])  # fmt:skip
+        run_warnings += _generation_warnings(generation, fmap_id=run_inputs.fmap_id)
     else:
         tedana_wf.inputs.inputnode.echo_files = echo_files
+        workflow.add_nodes([tedana_wf])
 
-    for warning in run_warnings:
-        config.loggers.workflow.warning(f'{os.path.basename(name_source)}: {warning}.')
-
-    tedana_wf.inputs.inputnode.warnings = [f'{warning}.' for warning in run_warnings]
     init_carpetplots(
         workflow,
         tedana_wf,
-        functional_cache=functional_cache,
+        run_inputs=run_inputs,
         name_source=name_source,
         skip_vols=skip_vols,
         echo_file=echo_files[0],
     )
 
-    if not (output_spaces['anat'] or output_spaces['std']):
-        return workflow
-
-    target_bold = _collect_target_bold(
-        derivatives_dataset,
-        entities,
-        functional_cache,
-        output_spaces,
-    )
-    if target_bold:
-        root = dataset_root(derivatives_dataset)
-        warnings = fmriprep_combination_warnings(
-            root,
-            entities['subject'],
+    # fMRIPrep's series in an output space (or its CIFTI dense time series) is denoised
+    # with tedana's ICA components: they should come from data combined as fMRIPrep did
+    collected = [plan for plan in plans if plan.action == 'collect']
+    if denoising_methods() and (collected or cifti_density):
+        configs = records.find_fmriprep_configs(datasets, run_inputs.entities)
+        for warning in fmriprep_combination_warnings(
+            configs,
             fittype=config.workflow.fittype,
             combmode=config.workflow.combmode,
             gscontrol=config.workflow.gscontrol,
+        ):
+            warn_or_raise(f'{run_name}: {warning}.')
+            run_warnings.append(warning)
+
+    tedana_wf.inputs.inputnode.warnings = [f'{warning}.' for warning in run_warnings]
+
+    for plan in plans:
+        if plan.kind == 'func':
+            continue
+
+        space_wf = init_space_outputs_wf(
+            plan=plan,
+            run_inputs=run_inputs,
+            skip_vols=skip_vols,
+            mem_gb=mem_gb['resampled'],
         )
-        for warning in warnings:
-            config.loggers.workflow.warning(f'{os.path.basename(name_source)}: {warning}.')
+        workflow.connect([
+            (tedana_wf, space_wf, [
+                (f'outputnode.{output}', f'inputnode.{output}')
+                for output in ('optcom', 't2star', 's0', 'ica_mixing', 'metrics')
+            ]),
+        ])  # fmt:skip
 
-        run_warnings += warnings
-        tedana_wf.inputs.inputnode.warnings = [f'{warning}.' for warning in run_warnings]
-
-    from_fmriprep, resampled = init_resampling(
-        workflow,
-        tedana_wf,
-        functional_cache=functional_cache,
-        output_spaces=output_spaces,
-        target_bold=target_bold,
-        name_source=name_source,
-        echo_file=echo_files[0],
-        skip_vols=skip_vols,
-    )
-    transforms_desc = "*fMRIPrep*'s coregistration transform"
-    if output_spaces['std']:
-        transforms_desc += ' and its spatial normalization transforms'
+    if cifti_density:
+        cifti_wf = init_cifti_outputs_wf(
+            cifti_file=run_inputs.cifti,
+            density=cifti_density,
+            skip_vols=skip_vols,
+            mem_gb=mem_gb['resampled'],
+        )
+        workflow.connect([
+            (tedana_wf, cifti_wf, [
+                ('outputnode.ica_mixing', 'inputnode.ica_mixing'),
+                ('outputnode.metrics', 'inputnode.metrics'),
+            ]),
+        ])  # fmt:skip
 
     # After tedana's description, which is in the description of its workflow
-    workflow.__postdesc__ = ''
-    if from_fmriprep:
-        workflow.__postdesc__ += (
-            f"In {_join(from_fmriprep)}, *fMRIPrep*'s preprocessed BOLD series was denoised "
-            "with *tedana*'s ICA components, with the same methods, as in *fMRIPost-AROMA*, "
-            "and *tedana*'s T2* and S0 maps were resampled to its grid with "
-            f'{transforms_desc}, with linear interpolation (*ANTs*).\n'
-        )
-
-    if resampled:
-        workflow.__postdesc__ += (
-            f"In {_join(resampled)}, *tedana*'s optimally combined BOLD series, and its T2* "
-            'and S0 maps, were resampled from the native BOLD space in a single interpolation '
-            f'step, with {transforms_desc} (the series with cubic B-spline interpolation, '
-            'with *fMRIPrep*, and the maps with linear interpolation, with *ANTs*), and the '
-            'resampled series was denoised with the same methods.\n'
-        )
-
-    return workflow
+    workflow.__postdesc__ = _outputs_desc(plans, cifti_density)
+    return clean_datasinks(workflow, source_file=name_source)
 
 
-#: Names of the native BOLD space in --output-spaces
-NATIVE_SPACES = frozenset({'func', 'run', 'bold', 'boldref', 'sbref'})
-#: Names of the anatomical space in --output-spaces
-ANAT_SPACES = frozenset({'anat', 'T1w', 'T2w'})
-
-
-def get_output_spaces() -> dict:
-    """Sort the requested output spaces into native, anatomical and standard spaces.
-
-    Without ``--output-spaces``, tedana's outputs are only written in the native BOLD
-    space, where tedana runs.
-
-    Returns
-    -------
-    dict
-        ``native`` and ``anat`` (:obj:`bool`): whether these spaces were requested;
-        ``std`` (:obj:`list` of :obj:`str`): the standard spaces, as
-        ``spaces.cached.get_spaces(nonstandard=False, dim=(3,))`` lists them.
+def _generation_warnings(generation, *, fmap_id=None) -> list[str]:
+    """Describe how the generated echoes may differ from fMRIPrep's processing of the run.
 
     Examples
     --------
-    >>> from niworkflows.utils.spaces import Reference, SpatialReferences
-    >>> config.workflow.spaces = SpatialReferences(
-    ...     [Reference('T1w'), Reference('MNI152NLin2009cAsym', {'res': 2})],
-    ... )
-    >>> config.workflow.spaces.checkpoint()
-    >>> get_output_spaces()
-    {'native': False, 'anat': True, 'std': ['MNI152NLin2009cAsym']}
-    >>> config.workflow.spaces = SpatialReferences()
-    >>> config.workflow.spaces.checkpoint()
-    >>> get_output_spaces()
-    {'native': True, 'anat': False, 'std': []}
-    >>> config.workflow.spaces = SpatialReferences([Reference('fsaverage', {'den': '10k'})])
-    >>> config.workflow.spaces.checkpoint()
-    >>> try:
-    ...     get_output_spaces()
-    ... except ValueError as err:
-    ...     print(str(err).split(':')[0])
-    tedana's outputs cannot be written in these output spaces
+    >>> from fmripost_tedana.utils.planning import StcDecision
+    >>> from fmripost_tedana.workflows.runs import Generation
+    >>> stc = StcDecision(apply=False, tzero=None, slice_timing=None, source='ignore')
+    >>> generation = Generation(stc=stc, stc_skip_vols=None, jacobian=False, fallback_trt=None)
+    >>> print(_generation_warnings(generation)[0].split(',')[0])
+    the raw echoes were not slice-timing corrected (--ignore slicetiming)
+
     """
-    spaces = config.workflow.spaces
-    # Spaces added after the requested ones (e.g., MNI152NLin6Asym) are not outputs
-    requested = spaces.cached if spaces.is_cached() else spaces
-    nonstd = set(requested.get_nonstandard())
-    std = requested.get_spaces(nonstandard=False, dim=(3,))
-    unsupported = [
-        ref.fullname
-        for ref in requested.references
-        if ref.space not in NATIVE_SPACES | ANAT_SPACES and not (ref.standard and ref.dim == 3)
-    ]
-    if unsupported:
-        raise ValueError(
-            "tedana's outputs cannot be written in these output spaces: "
-            f'{", ".join(unsupported)}. Supported spaces are func, T1w (or T2w, or anat) '
-            'and volumetric standard spaces.'
-        )
-
-    return {
-        'native': not (nonstd or std) or bool(nonstd & NATIVE_SPACES),
-        'anat': bool(nonstd & ANAT_SPACES),
-        'std': std,
-    }
-
-
-def _collect_anatomical(functional_cache, output_spaces, entities, derivatives_datasets):
-    """Collect the anatomical derivatives of one fMRIPrep run, to resample tedana's outputs.
-
-    The anatomical reference, its mask and the transforms to the standard spaces must
-    describe the image that fMRIPrep's coregistration transform targets, so they are all
-    taken from the first of ``derivatives_datasets`` that has them all.
-    """
-    from bids.layout import parse_file_entities
-
-    from fmripost_tedana.utils.bids import collect_anatomical
-
-    anat_suffix = None
-    if functional_cache.get('boldref2anat'):
-        target = parse_file_entities(functional_cache['boldref2anat']).get('to')
-        anat_suffix = target if target in ('T1w', 'T2w') else None
-
-    spaces = config.workflow.spaces
-    requested = spaces.cached if spaces.is_cached() else spaces
-    requested = set(requested.get_nonstandard()) & {'T1w', 'T2w'}
-    if anat_suffix and requested - {anat_suffix}:
-        raise ValueError(
-            f'Cannot resample to {", ".join(sorted(requested))}: fMRIPrep coregistered the '
-            f'BOLD data to the {anat_suffix} image. Request {anat_suffix} (or anat) instead.'
-        )
-
-    anat = None
-    for dataset in derivatives_datasets:
-        found = collect_anatomical(dataset, entities, output_spaces['std'], anat_suffix)
-        if anat is None:
-            anat = found
-
-        complete = all(found['anat2outputspaces_xfm'])
-        if output_spaces['anat']:
-            complete = complete and found['anat_preproc'] and found['anat_mask']
-
-        if complete:
-            return found
-
-    return anat
-
-
-def check_resampling_inputs(functional_cache: dict, output_spaces: dict) -> None:
-    """Check that the derivatives to resample to the output spaces were found.
-
-    Examples
-    --------
-    >>> check_resampling_inputs({}, {'native': True, 'anat': False, 'std': []})
-    >>> check_resampling_inputs(
-    ...     {'boldref2anat': 'xfm.txt', 'anat_preproc': 'T1w.nii.gz', 'anat_mask': 'mask.nii.gz'},
-    ...     {'native': False, 'anat': True, 'std': ['MNI152NLin2009cAsym']},
-    ... )
-    Traceback (most recent call last):
-    ...
-    ValueError: Not found for the output spaces: anatomical-to-MNI152NLin2009cAsym transform.
-    """
-    missing = []
-    resampled = output_spaces['anat'] or output_spaces['std']
-    if resampled and not functional_cache.get('boldref2anat'):
-        missing.append('BOLD-reference-to-anatomical transform')
-
-    if output_spaces['anat']:
-        for key, desc in (
-            ('anat_preproc', 'anatomical reference'),
-            ('anat_mask', 'anatomical brain mask'),
-        ):
-            if not functional_cache.get(key):
-                missing.append(desc)
-
-    xfms = functional_cache.get('anat2outputspaces_xfm') or [None] * len(output_spaces['std'])
-    missing += [
-        f'anatomical-to-{space} transform'
-        for space, xfm in zip(output_spaces['std'], xfms, strict=True)
-        if not xfm
-    ]
-    if missing:
-        raise ValueError(f'Not found for the output spaces: {", ".join(missing)}.')
-
-
-def init_echo_preproc(
-    workflow,
-    tedana_wf,
-    *,
-    functional_cache,
-    derivatives_dataset,
-    entities,
-    echo_files,
-    skip_vols,
-):
-    """Preprocess the raw echoes of a run with fMRIPrep's transforms, for tedana.
-
-    Each echo is slice-timing corrected (unless ``--ignore slicetiming``), and
-    resampled to fMRIPrep's BOLD reference with its head-motion transforms and,
-    if fMRIPrep corrected the run's distortions with a field map, that field map
-    (see :func:`~fmripost_tedana.workflows.echoes.init_echo_preproc_wf`).
-    As in fMRIPrep, the intensities are modulated by the Jacobian of the distortion
-    for field maps from EPI images with opposite phase encoding (PEPOLAR),
-    with ``--force fmap-jacobian`` for all, and with ``--ignore fmap-jacobian`` for none.
-
-    Returns the warnings about differences from fMRIPrep's preprocessing of the run.
-    """
-    import nibabel as nb
-    from bids.layout import parse_file_entities
-    from fmriprep.utils.misc import estimate_bold_mem_usage
-
-    from fmripost_tedana.utils.bids import (
-        collect_fieldmap,
-        dataset_root,
-        fmriprep_run_provenance,
-        fmriprep_settings,
-    )
-    from fmripost_tedana.workflows.echoes import init_echo_preproc_wf, slice_timing_reference
-
-    # As fMRIPrep, which refuses echoes of different shapes
-    shapes = {os.path.basename(f): nb.load(f).shape for f in echo_files}
-    if len(set(shapes.values())) != 1:
-        raise ValueError(
-            'The raw echoes have different shapes: '
-            + ', '.join(f'{name} {shape}' for name, shape in shapes.items())
-        )
-
-    ignore = set(config.workflow.ignore or ())
-    force = set(config.workflow.force or ())
-    metadata = _bold_metadata(echo_files[0])
-    slice_timing = bool(metadata.get('SliceTiming')) and 'slicetiming' not in ignore
-    provenance = fmriprep_run_provenance(
-        derivatives_dataset,
-        entities,
-        hmc_xfm=functional_cache['bold_hmc'],
-    )
-
-    fieldmap_id, fieldmap = None, {'coeffs': [], 'pepolar': False}
-    if functional_cache.get('boldref2fmap'):
-        fieldmap_id = parse_file_entities(functional_cache['boldref2fmap'])['to']
-        fieldmap = collect_fieldmap(derivatives_dataset, entities, fieldmap_id)
-        if not fieldmap['coeffs']:
-            raise ValueError(
-                f'fMRIPrep corrected the distortions of {os.path.basename(echo_files[0])} '
-                f'with the field map {fieldmap_id}, but its coefficients were not found.'
-            )
-
-    # The readout time fMRIPrep used when the metadata have none
-    fallback_readout_time = None
-    if fieldmap_id:
-        fallbacks = fmriprep_settings(
-            dataset_root(derivatives_dataset),
-            entities['subject'],
-            'workflow',
-            'fallback_total_readout_time',
-        ) - {None}
-        if len(fallbacks) > 1:
-            raise ValueError(
-                "fMRIPrep's configuration files have different fallback readout times "
-                f'({", ".join(sorted(map(str, fallbacks)))}), so which applies to '
-                f'{os.path.basename(echo_files[0])} is unknown.'
-            )
-
-        fallback_readout_time = fallbacks.pop() if fallbacks else None
-
-    jacobian = bool(fieldmap_id) and 'fmap-jacobian' not in ignore
-    jacobian = jacobian and ('fmap-jacobian' in force or fieldmap['pepolar'])
-
     warnings = []
-    tzero = None
-    if slice_timing:
-        tzero = slice_timing_reference(metadata, config.workflow.slice_time_ref)
-
-    if provenance['slice_timing_corrected'] is not None:
-        fmriprep_stc = provenance['slice_timing_corrected']
-        if fmriprep_stc != slice_timing:
-            warnings.append(
-                f'fMRIPrep {"did" if fmriprep_stc else "did not"} correct the run for slice '
-                f'timing, but the raw echoes {"were" if slice_timing else "were not"}, '
-                "so tedana's inputs differ from fMRIPrep's preprocessed data "
-                '(see --ignore slicetiming)'
-            )
-        elif slice_timing and provenance['start_time'] is not None:
-            if abs(float(provenance['start_time']) - tzero) > 5e-4:
-                warnings.append(
-                    f'fMRIPrep corrected the run for slice timing to {provenance["start_time"]}s, '
-                    f'but the raw echoes were corrected to {tzero}s (see --slice-time-ref)'
-                )
-
-    if provenance['fieldmaps'] and not fieldmap_id:
+    overrides = {
+        'force': 'were slice-timing corrected (--force slicetiming)',
+        'ignore': 'were not slice-timing corrected (--ignore slicetiming)',
+    }
+    if generation.stc.source in overrides:
         warnings.append(
-            "fMRIPrep's derivatives list a field map among the sources of the run "
-            f'({", ".join(os.path.basename(source) for source in provenance["fieldmaps"])}), '
-            "but not fMRIPrep's transform from the BOLD reference to a field map, "
-            'so the raw echoes were not corrected for distortions'
+            f'the raw echoes {overrides[generation.stc.source]}, whatever fMRIPrep did, '
+            "so tedana's inputs may differ from fMRIPrep's preprocessed data"
+        )
+    elif generation.stc.source == 'fmriprep defaults':
+        warnings.append(
+            'fMRIPrep left no record of its slice-timing correction of the run, so '
+            "fMRIPrep's defaults were assumed when generating the echoes"
         )
 
-    echo_wf = init_echo_preproc_wf(
-        echo_files=echo_files,
-        metadata=metadata,
-        slice_timing=slice_timing,
-        fieldmap_id=fieldmap_id,
-        jacobian=jacobian,
-        slice_time_ref=config.workflow.slice_time_ref,
-        fallback_readout_time=fallback_readout_time,
-        mem_gb=estimate_bold_mem_usage(echo_files[0])[1],
-        omp_nthreads=config.nipype.omp_nthreads,
-    )
-    inputs = echo_wf.inputs.inputnode
-    # fMRIPrep's brain mask is on the grid of its BOLD reference
-    inputs.bold_ref = functional_cache['bold_mask_native']
-    inputs.hmc_xfm = functional_cache['bold_hmc']
-    inputs.skip_vols = skip_vols
-    if fieldmap_id:
-        inputs.boldref2fmap_xfm = functional_cache['boldref2fmap']
-        inputs.fmap_coeff = fieldmap['coeffs']
-
-    workflow.connect([(echo_wf, tedana_wf, [('outputnode.echo_files', 'inputnode.echo_files')])])
-
-    steps = []
-    if slice_timing:
-        steps.append(
-            f'slice-timing corrected to {tzero:0.3g}s ({config.workflow.slice_time_ref:g} of '
-            'the slice acquisition range) with `3dTshift` from AFNI [@afni, RRID:SCR_005927]'
+    if fmap_id and generation.jacobian_source in ('force', 'ignore'):
+        warnings.append(
+            f'the Jacobian modulation of fieldmap {fmap_id} was '
+            f'{"applied" if generation.jacobian else "not applied"} '
+            f'(--{generation.jacobian_source} fmap-jacobian), whatever fMRIPrep did'
+        )
+    elif fmap_id and generation.jacobian_source == 'fmriprep defaults':
+        warnings.append(
+            f'fMRIPrep left no record of the Jacobian modulation of fieldmap {fmap_id}, so '
+            "fMRIPrep's defaults were assumed when generating the echoes"
         )
 
-    resampling = (
-        "resampled to *fMRIPrep*'s BOLD reference in a single step, with cubic B-spline "
-        "interpolation, with *fMRIPrep*'s head-motion transforms"
-    )
-    if fieldmap_id:
-        resampling += (
-            ' and its susceptibility distortion correction, with the field map '
-            f'{"with" if jacobian else "without"} Jacobian modulation'
-        )
-
-    steps.append(resampling)
-    workflow.__desc__ += (
-        "*fMRIPrep*'s preprocessed echoes were not available, so the raw BOLD series of "
-        f'each echo was {" and ".join(steps)}, as *fMRIPrep* preprocesses the echoes it '
-        'writes.\n'
-    )
     return warnings
+
+
+def _outputs_desc(plans, cifti_density=None) -> str:
+    """Describe how tedana's outputs were written in the output spaces, for the boilerplate.
+
+    Examples
+    --------
+    >>> from fmripost_tedana.utils.planning import SpacePlan
+    >>> plans = [
+    ...     SpacePlan(space='func', spec={}, action='generate', kind='func'),
+    ...     SpacePlan(space='T1w', spec={}, action='collect', kind='anat'),
+    ... ]
+    >>> print(_outputs_desc(plans))  # doctest: +ELLIPSIS
+    In T1w, *fMRIPrep*'s preprocessed BOLD series was collected...
+    """
+    from fmripost_tedana.workflows.resampling import _nipost_version
+    from fmripost_tedana.workflows.tedana import denoising_methods
+
+    denoised = bool(denoising_methods())
+    collected = [plan.key for plan in plans if plan.action == 'collect']
+    generated = [plan.key for plan in plans if plan.action == 'generate' and plan.kind != 'func']
+    transforms = (
+        "with *fMRIPrep*'s coregistration (and, for templates, spatial normalization) "
+        f'transforms, in a single step with *nipost* {_nipost_version()}'
+    )
+    resampled_denoised = ', and the resampled series was denoised with the same methods'
+    desc = ''
+    if collected:
+        desc += (
+            f"In {_join(collected)}, *fMRIPrep*'s preprocessed BOLD series was collected"
+            f"{', and denoised with the same methods' if denoised else ''}, and *tedana*'s "
+            f'T2* and S0 maps were resampled to its grid {transforms}, with linear '
+            'interpolation.\n'
+        )
+
+    if generated:
+        desc += (
+            f"In {_join(generated)}, *tedana*'s optimally combined BOLD series (with cubic "
+            'B-spline interpolation), and its T2* and S0 maps (with linear interpolation), '
+            f'were resampled from the BOLD reference {transforms}'
+            f'{resampled_denoised if denoised else ""}'
+            '.\n'
+        )
+
+    if cifti_density and denoised:
+        desc += (
+            f"*fMRIPrep*'s CIFTI dense time series ({cifti_density} grayordinates) was "
+            'denoised with the same methods, at every grayordinate.\n'
+        )
+
+    return desc
 
 
 def init_carpetplots(
     workflow,
     tedana_wf,
     *,
-    functional_cache,
+    run_inputs,
     name_source,
     skip_vols,
     echo_file,
 ):
-    """Plot tedana's series in the native BOLD space with fMRIPrep's carpet plots."""
+    """Plot tedana's series in the BOLD reference with fMRIPrep's carpet plots."""
     from fmriprep.utils.misc import estimate_bold_mem_usage
 
     from fmripost_tedana.workflows.tedana import denoised_outputs, init_carpetplot_wf
 
+    std2anat = _mni2009c_to_anat(run_inputs)
     segmentation = None
-    if functional_cache.get('mni2009c2anat_xfm'):
+    if std2anat:
         segmentation = 'template'
-    elif functional_cache.get('anat_dseg'):
+    elif run_inputs.anat.get('dseg'):
         segmentation = 'dseg'
 
     missing = []
-    for key, desc in (
-        ('bold_confounds', "fMRIPrep's confounds"),
-        ('boldref2anat', 'the BOLD-reference-to-anatomical transform'),
+    for value, desc in (
+        (run_inputs.confounds, "fMRIPrep's confounds"),
+        (run_inputs.coreg_chain, 'the coregistration transforms'),
     ):
-        if not functional_cache.get(key):
+        if not value:
             missing.append(desc)
 
     if segmentation is None:
@@ -917,7 +590,7 @@ def init_carpetplots(
 
     if missing:
         config.loggers.workflow.warning(
-            f'No carpet plots for {os.path.basename(name_source)}: {_join(missing)} not found.',
+            f'No carpet plots for {Path(name_source).name}: {_join(missing)} not found.',
         )
         return
 
@@ -928,16 +601,16 @@ def init_carpetplots(
         metadata=_bold_metadata(echo_file),
         skip_vols=skip_vols,
         segmentation=segmentation,
+        coreg_xfms=list(run_inputs.coreg_chain),
         mem_gb=estimate_bold_mem_usage(echo_file)[1]['resampled'],
     )
     inputs = carpetplot_wf.inputs.inputnode
-    inputs.bold_mask = functional_cache['bold_mask_native']
-    inputs.confounds_file = functional_cache['bold_confounds']
-    inputs.boldref2anat_xfm = functional_cache['boldref2anat']
+    inputs.bold_mask = run_inputs.bold_mask
+    inputs.confounds_file = run_inputs.confounds
     if segmentation == 'template':
-        inputs.std2anat_xfm = functional_cache['mni2009c2anat_xfm']
+        inputs.std2anat_xfm = std2anat
     else:
-        inputs.anat_dseg = functional_cache['anat_dseg']
+        inputs.anat_dseg = run_inputs.anat['dseg']
 
     workflow.connect([
         (tedana_wf, carpetplot_wf, [
@@ -946,286 +619,32 @@ def init_carpetplots(
     ])  # fmt:skip
 
 
-def _std_references():
-    """The requested volumetric standard spaces, with their specs (e.g., resolution)."""
-    spaces = config.workflow.spaces
-    requested = spaces.cached if spaces.is_cached() else spaces
-    return [ref for ref in requested.references if ref.standard and ref.dim == 3]
+def _mni2009c_to_anat(run_inputs):
+    """Find fMRIPrep's transform from MNI152NLin2009cAsym to the anatomical space.
 
-
-def _collect_target_bold(derivatives_dataset, entities, functional_cache, output_spaces):
-    """Collect fMRIPrep's preprocessed BOLD series in the target spaces, to denoise them.
-
-    Returns a dictionary with the ``anat`` key for the anatomical space, and
-    ``(template, res)`` keys for standard spaces, of the spaces whose series and brain mask
-    were found. Templates with cohorts are always resampled.
+    It is looked for at the level of the run's session and of its subject, in each
+    fMRIPrep dataset, with nipost's ``anat`` spec.
     """
-    from bids.layout import parse_file_entities
+    from nipost.bids import collect_derivatives, load_spec
 
-    from fmripost_tedana.utils.bids import collect_target_bold
+    from fmripost_tedana.workflows.runs import fmriprep_dirs
 
-    found = {}
-    if 'resample' in (config.workflow.force or ()):
-        return found
-
-    if output_spaces['anat']:
-        anat_space = parse_file_entities(functional_cache['anat_preproc'])['suffix']
-        found['anat'] = collect_target_bold(derivatives_dataset, entities, anat_space)
-
-    for ref in _std_references():
-        if 'cohort' in ref.spec:
-            continue
-
-        key = (ref.space, _res_entity(ref.spec.get('res')))
-        found[key] = collect_target_bold(derivatives_dataset, entities, *key)
-
-    return {key: value for key, value in found.items() if value}
-
-
-def init_resampling(
-    workflow,
-    tedana_wf,
-    *,
-    functional_cache,
-    output_spaces,
-    target_bold,
-    name_source,
-    echo_file,
-    skip_vols,
-):
-    """Denoise the data in the anatomical and standard output spaces.
-
-    In the target spaces of ``target_bold``, fMRIPrep's preprocessed BOLD series is denoised
-    with tedana's ICA components, as fMRIPost-AROMA does. In the others, tedana's optimally
-    combined series is resampled to the target space, and denoised there.
-    In both, tedana's T2* and S0 maps are resampled.
-
-    Returns
-    -------
-    from_fmriprep, resampled : :obj:`list` of :obj:`str`
-        The target spaces of each kind, for the boilerplate.
-    """
-    from bids.layout import parse_file_entities
-    from fmriprep.utils.misc import estimate_bold_mem_usage
-    from niworkflows.interfaces.fixes import FixHeaderApplyTransforms as ApplyTransforms
-    from smriprep.workflows.outputs import init_template_iterator_wf
-
-    from fmripost_tedana.interfaces.bids import DerivativesDataSink
-    from fmripost_tedana.interfaces.tedana import TedanaDenoise
-    from fmripost_tedana.workflows.resampling import RESAMPLED_MAPS, init_tedana_resample_wf
-    from fmripost_tedana.workflows.tedana import (
-        NATIVE_DERIVATIVES,
-        denoised_outputs,
-        denoising_methods,
-    )
-
-    metadata = _bold_metadata(echo_file)
-    mem_gb = estimate_bold_mem_usage(echo_file)[1]
-    methods = list(zip(denoising_methods(), denoised_outputs(), strict=True))
-    # The outputs are named as tedana's, and the brain mask as fMRIPrep's
+    session = run_inputs.entities.get('session')
     entities = {
-        **dict(NATIVE_DERIVATIVES),
-        **dict(denoised_outputs()),
-        'bold_mask': {'desc': 'brain', 'suffix': 'mask', 'compress': True},
+        'subject': run_inputs.entities['subject'],
+        'session': [session, None] if session else None,
     }
+    for fmriprep_dir in fmriprep_dirs():
+        found = collect_derivatives(
+            Path(fmriprep_dir),
+            spec={'transforms': load_spec('anat')['transforms']},
+            entities=entities,
+            params={'space': 'MNI152NLin2009cAsym'},
+        )['transforms']['MNI152NLin2009cAsym']
+        if found.get('reverse'):
+            return found['reverse']
 
-    def _sink(output, *, target, space=None, res=None):
-        ds_output = pe.Node(
-            DerivativesDataSink(
-                base_directory=config.execution.output_dir,
-                source_file=name_source,
-                **entities[output],
-                **({'space': space} if space else {}),
-                **({'res': res} if res else {}),
-            ),
-            name=f'ds_{output}_{target}',
-            run_without_submitting=True,
-        )
-        if target == 'std':
-            workflow.connect([
-                (template_iterator_wf, ds_output, [
-                    ('outputnode.space', 'space'),
-                    (('outputnode.resolution', _res_entity), 'res'),
-                ]),
-            ])  # fmt:skip
-
-        return ds_output
-
-    def _denoise(target, **inputs):
-        """Denoise data in a target space with each method, and write them."""
-        nodes = {}
-        for method, (output, _) in methods:
-            denoise = pe.Node(
-                TedanaDenoise(method=method, **inputs),
-                name=f'denoise_{method}_{target}',
-                mem_gb=mem_gb['resampled'],
-            )
-            workflow.connect([
-                (tedana_wf, denoise, [
-                    ('outputnode.ica_mixing', 'mixing'),
-                    ('outputnode.metrics', 'metrics'),
-                ]),
-            ])  # fmt:skip
-            nodes[output] = denoise
-
-        return nodes
-
-    boldref2anat = functional_cache['boldref2anat']
-    anat2std = dict(
-        zip(
-            output_spaces['std'],
-            functional_cache.get('anat2outputspaces_xfm') or [None] * len(output_spaces['std']),
-            strict=True,
-        ),
-    )
-    anat_space = None
-    if output_spaces['anat']:
-        anat_space = parse_file_entities(functional_cache['anat_preproc'])['suffix']
-
-    # fMRIPrep's preprocessed data in the target spaces, denoised with tedana's components
-    from_fmriprep = []
-    targets = []
-    if output_spaces['anat'] and 'anat' in target_bold:
-        targets.append(('anat', target_bold['anat'], [boldref2anat], anat_space, None))
-
-    # A template is taken from fMRIPrep only if all of its resolutions are there
-    std_refs = _std_references()
-    derived_templates = [
-        template
-        for template in output_spaces['std']
-        if all(
-            (ref.space, _res_entity(ref.spec.get('res'))) in target_bold
-            for ref in std_refs
-            if ref.fullname == template
-        )
-    ]
-    for ref in std_refs:
-        if ref.fullname in derived_templates:
-            res = _res_entity(ref.spec.get('res'))
-            targets.append(
-                (
-                    f'{ref.space}{res or ""}'.replace('-', ''),
-                    target_bold[(ref.space, res)],
-                    [anat2std[ref.fullname], boldref2anat],
-                    ref.space,
-                    res,
-                ),
-            )
-
-    for target, found, transforms, space, res in targets:
-        from_fmriprep.append(space if target != 'anat' else 'the anatomical space')
-        for output, denoise in _denoise(
-            target,
-            bold_file=found['bold'],
-            mask_file=found['mask'],
-            skip_vols=skip_vols,
-        ).items():
-            ds_denoised = _sink(output, target=target, space=space, res=res)
-            workflow.connect([(denoise, ds_denoised, [('denoised_file', 'in_file')])])
-
-        # tedana's maps, on the grid of fMRIPrep's data (ANTs takes target-to-source order)
-        for image in ('t2star', 's0'):
-            resample = pe.Node(
-                ApplyTransforms(
-                    dimension=3,
-                    default_value=0,
-                    float=True,
-                    interpolation=RESAMPLED_MAPS[image],
-                    reference_image=found['mask'],
-                    transforms=transforms,
-                ),
-                name=f'resample_{image}_{target}',
-                mem_gb=1,
-            )
-            ds_image = _sink(image, target=target, space=space, res=res)
-            workflow.connect([
-                (tedana_wf, resample, [(f'outputnode.{image}', 'input_image')]),
-                (resample, ds_image, [('output_image', 'in_file')]),
-            ])  # fmt:skip
-
-        # fMRIPrep's brain mask, which the denoised data are limited to
-        ds_mask = _sink('bold_mask', target=target, space=space, res=res)
-        ds_mask.inputs.in_file = found['mask']
-        workflow.add_nodes([ds_mask])
-
-    # Elsewhere, tedana's optimally combined data, resampled and denoised in the target space
-    resampled = []
-
-    def _resample(resample_wf, *, target, space=None):
-        resample_wf.inputs.inputnode.bold_mask = functional_cache['bold_mask_native']
-        resample_wf.inputs.inputnode.boldref2anat_xfm = boldref2anat
-        workflow.connect([
-            (tedana_wf, resample_wf, [
-                (f'outputnode.{output}', f'inputnode.{output}')
-                for output in ('optcom', 't2star', 's0')
-            ]),
-        ])  # fmt:skip
-        for output in ('optcom', *RESAMPLED_MAPS):
-            ds_output = _sink(output, target=target, space=space)
-            workflow.connect([(resample_wf, ds_output, [(f'outputnode.{output}', 'in_file')])])
-
-        for output, denoise in _denoise(target).items():
-            ds_denoised = _sink(output, target=target, space=space)
-            workflow.connect([
-                (resample_wf, denoise, [
-                    ('outputnode.optcom', 'bold_file'),
-                    ('outputnode.bold_mask', 'mask_file'),
-                ]),
-                (denoise, ds_denoised, [('denoised_file', 'in_file')]),
-            ])  # fmt:skip
-
-    if output_spaces['anat'] and 'anat' not in target_bold:
-        resampled.append('the anatomical space')
-        anat_wf = init_tedana_resample_wf(
-            metadata=metadata,
-            mem_gb=mem_gb,
-            omp_nthreads=config.nipype.omp_nthreads,
-            name='tedana_anat_wf',
-        )
-        # As fMRIPrep, keep the resolution of the BOLD data in the anatomical space
-        anat_wf.inputs.inputnode.resolution = 'native'
-        anat_wf.inputs.inputnode.target_ref_file = functional_cache['anat_preproc']
-        anat_wf.inputs.inputnode.target_mask = functional_cache['anat_mask']
-        _resample(anat_wf, target='anat', space=anat_space)
-
-    resampled_templates = [
-        template for template in output_spaces['std'] if template not in derived_templates
-    ]
-    if resampled_templates:
-        from niworkflows.utils.spaces import SpatialReferences
-
-        resampled += resampled_templates
-        # The iterator iterates over all of the standard spaces it is given,
-        # so it only gets those that are resampled
-        resampled_spaces = SpatialReferences(
-            [ref for ref in std_refs if ref.fullname in resampled_templates],
-        )
-        resampled_spaces.checkpoint()
-        template_iterator_wf = init_template_iterator_wf(
-            spaces=resampled_spaces,
-            sloppy=config.execution.sloppy,
-        )
-        template_iterator_wf.inputs.inputnode.template = resampled_templates
-        template_iterator_wf.inputs.inputnode.anat2std_xfm = [
-            anat2std[template] for template in resampled_templates
-        ]
-        std_wf = init_tedana_resample_wf(
-            metadata=metadata,
-            mem_gb=mem_gb,
-            omp_nthreads=config.nipype.omp_nthreads,
-            name='tedana_std_wf',
-        )
-        workflow.connect([
-            (template_iterator_wf, std_wf, [
-                ('outputnode.std_t1w', 'inputnode.target_ref_file'),
-                ('outputnode.std_mask', 'inputnode.target_mask'),
-                ('outputnode.anat2std_xfm', 'inputnode.anat2std_xfm'),
-                ('outputnode.resolution', 'inputnode.resolution'),
-            ]),
-        ])  # fmt:skip
-        _resample(std_wf, target='std')
-
-    return from_fmriprep, resampled
+    return None
 
 
 def _bold_metadata(bold_file):
@@ -1236,7 +655,6 @@ def _bold_metadata(bold_file):
     if neither has it, from the NIfTI header.
     """
     import json
-    from pathlib import Path
 
     import nibabel as nb
 
@@ -1253,19 +671,6 @@ def _bold_metadata(bold_file):
         metadata['RepetitionTime'] = float(nb.load(bold_file).header.get_zooms()[3])
 
     return metadata
-
-
-def _res_entity(resolution):
-    """Return the ``res`` entity of a template's resolution, as fMRIPrep names its outputs.
-
-    The native resolution of the BOLD data has no ``res`` entity.
-
-    >>> _res_entity('2')
-    '2'
-    >>> _res_entity('native') is None
-    True
-    """
-    return None if resolution in (None, 'native') else str(resolution)
 
 
 def _join(items):
@@ -1300,52 +705,3 @@ def _tedana_mem_gb(echo_files):
         mem_gb = min(mem_gb, float(config.nipype.memory_gb))
 
     return mem_gb
-
-
-def _prefix(subid):
-    return subid if subid.startswith('sub-') else f'sub-{subid}'
-
-
-def clean_datasinks(workflow: pe.Workflow) -> pe.Workflow:
-    """Overwrite ``out_path_base`` of DataSinks."""
-    for node in workflow.list_node_names():
-        if node.split('.')[-1].startswith('ds_'):
-            workflow.get_node(node).interface.out_path_base = ''
-    return workflow
-
-
-def get_nss(confounds_file):
-    """Get number of non-steady state volumes.
-
-    Parameters
-    ----------
-    confounds_file : :obj:`str`
-        Path to the confounds file.
-
-    Returns
-    -------
-    :obj:`int`
-        Number of non-steady state volumes.
-
-    Notes
-    -----
-    This function assumes that all non-steady state volumes are contiguous,
-    and that the non-steady state outlier columns are named `non_steady_state_outlier*`.
-    """
-    import numpy as np
-    import pandas as pd
-
-    df = pd.read_table(confounds_file)
-
-    nss_cols = [c for c in df.columns if c.startswith('non_steady_state_outlier')]
-
-    dummy_scans = 0
-    if nss_cols:
-        initial_volumes_df = df[nss_cols]
-        dummy_scans = np.any(initial_volumes_df.to_numpy(), axis=1)
-        dummy_scans = np.where(dummy_scans)[0]
-
-        # reasonably assumes all NSS volumes are contiguous
-        dummy_scans = int(dummy_scans[-1] + 1)
-
-    return dummy_scans

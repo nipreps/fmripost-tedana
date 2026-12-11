@@ -2,9 +2,14 @@
 
 .. _output-spaces:
 
-.. warning::
-   Output spaces are not currently supported.
-   fMRIPost-tedana currently only generates denoised data in MNI152NLin6Asym space.
+.. note::
+   *tedana* runs in the BOLD reference (``func``), where its outputs are written by default.
+   In the other spaces of ``--output-spaces``, *fMRIPrep*'s preprocessed BOLD series in
+   that space is denoised with *tedana*'s ICA components, or else (and with
+   ``--force resample``) *tedana*'s outputs are resampled to that space
+   (see :ref:`outputs`).
+   Only volumetric spaces are supported: CIFTI outputs are requested with
+   ``--cifti-output``.
 
 
 Defining standard and nonstandard spaces where data will be resampled
@@ -134,16 +139,8 @@ that do not generate *standardized* coordinate spaces:
 * ``T1w`` or ``anat``: data are resampled into the individual's anatomical
   reference generated with the T1w and T2w images available within the
   BIDS structure.
-* ``fsnative``: similarly to the ``anat`` space for volumetric references,
-  including the ``fsnative`` space will instruct *fMRIPost-tedana* to sample the
-  original BOLD data onto FreeSurfer's reconstructed surfaces for this
-  individual.
-* ``func``, ``bold``, ``run``, ``boldref`` or ``sbref`` can be used to
-  generate BOLD data in their original grid, after slice-timing,
-  head-motion, and susceptibility-distortion corrections.
-  These keywords are experimental, and expected to change because
-  **additional nonstandard spaces** are currently being discussed
-  `here <https://github.com/nipreps/fmriprep/issues/1604>`__.
+* ``func``, ``run`` or ``boldref``: the BOLD reference of the run, in which *tedana*
+  runs.
 
 Modifiers are not allowed when providing nonstandard spaces.
 

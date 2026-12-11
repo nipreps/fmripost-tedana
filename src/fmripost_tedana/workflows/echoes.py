@@ -20,266 +20,258 @@
 #
 #     https://www.nipreps.org/community/licensing/
 #
-"""Preprocess the raw echoes of a run with fMRIPrep's transforms.
+"""Select the echoes tedana denoises, or generate them from the raw data.
 
-When fMRIPrep was not run with ``--me-output-echos``, its derivatives have no
-preprocessed echoes, but they have the transforms fMRIPrep estimated for the run.
-Each raw echo is then slice-timing corrected and resampled to fMRIPrep's BOLD
-reference, as fMRIPrep's own minimal resampling workflow does.
+fMRIPrep writes the preprocessed BOLD series of each echo, in the run's BOLD reference,
+with ``--me-output-echos``. Without them (or with ``--force resample``), each raw echo is
+brought into the BOLD reference with the machinery shared by the fMRIPost pipelines:
+slice-timing corrected as fMRIPrep did (:func:`~fmripost_tedana.workflows.resampling.\
+init_bold_minimal_wf`), and resampled in one step with fMRIPrep's head-motion transforms and
+fieldmap (:func:`~fmripost_tedana.workflows.resampling.init_bold_resample_wf`), as fMRIPrep
+resamples the echoes it writes.
 
-.. autofunction:: init_echo_preproc_wf
-.. autofunction:: slice_timing_reference
+.. autofunction:: select_echoes
+.. autofunction:: missing_for_echoes
+.. autofunction:: init_raw_echoes_wf
 
 """
+
+from pathlib import Path
 
 from nipype.interfaces import utility as niu
 from nipype.pipeline import engine as pe
 
+from fmripost_tedana.utils.planning import SpacePlan
 
-def slice_timing_reference(metadata, slice_time_ref=0.5):
-    """Return the time slice-timing correction corrects to, as fMRIPrep computes it.
+#: The plan of each echo generated from the raw data: resampled into the run's BOLD
+#: reference (fMRIPrep's ``func`` space), where tedana runs
+ECHO_PLAN = SpacePlan(space='func', spec={}, action='generate', kind='func', internal=True)
 
-    Parameters
-    ----------
-    metadata : :obj:`dict`
-        Metadata of the BOLD series, with its ``SliceTiming``.
-    slice_time_ref : :obj:`float`
-        The fraction of the range of the slice times to correct to.
 
-    Returns
-    -------
-    float
-        The time, in seconds, rounded to milliseconds.
+def missing_for_echoes(run_inputs) -> list[str]:
+    """List what is missing to bring the raw echoes of a run into its BOLD reference.
 
     Examples
     --------
-    >>> slice_timing_reference({'SliceTiming': [0.0, 0.5, 1.0, 1.5]})
-    0.75
-    >>> slice_timing_reference({'SliceTiming': [0.0, 0.5, 1.0, 1.5]}, slice_time_ref=0)
-    0.0
+    >>> from fmripost_tedana.utils.collect import RunInputs
+    >>> missing_for_echoes(RunInputs(bold_file='bold.nii.gz', entities={}, hmc='hmc.txt'))
+    ['boldref-space brain mask', 'coregistration BOLD reference']
+    >>> missing_for_echoes(
+    ...     RunInputs(
+    ...         bold_file='bold.nii.gz',
+    ...         entities={},
+    ...         hmc='hmc.txt',
+    ...         bold_mask='mask.nii.gz',
+    ...         boldrefs={'run': 'boldref.nii.gz'},
+    ...         fmap_id='auto00000',
+    ...     )
+    ... )
+    ['coefficients of fieldmap auto00000', 'boldref-to-fieldmap auto00000 transform']
+
     """
-    import numpy as np
+    required = [
+        ('head-motion transforms', run_inputs.hmc),
+        ('boldref-space brain mask', run_inputs.bold_mask),
+        ('coregistration BOLD reference', run_inputs.boldrefs.get('run')),
+    ]
+    if run_inputs.fmap_id:
+        required += [
+            (
+                f'coefficients of fieldmap {run_inputs.fmap_id}',
+                run_inputs.fieldmap.get('coeffs'),
+            ),
+            (f'boldref-to-fieldmap {run_inputs.fmap_id} transform', run_inputs.run2fmap),
+        ]
 
-    slice_times = metadata['SliceTiming']
-    first, last = min(slice_times), max(slice_times)
-    return float(np.round(first + slice_time_ref * (last - first), 3))
+    return [name for name, value in required if not value]
 
 
-def init_echo_preproc_wf(
+def select_echoes(
+    bold_file,
+    *,
+    run_inputs,
+    fmriprep_dirs,
+    has_raw_bold: bool,
+    force_resample: bool = False,
+):
+    """Select the echoes tedana denoises: fMRIPrep's, or the raw ones to generate.
+
+    fMRIPrep's preprocessed echoes (``--me-output-echos``) are used when they exist.
+    Otherwise, or with ``--force resample``, the raw echoes are generated in the run's
+    BOLD reference, which needs the raw dataset (``--derivatives``) and fMRIPrep's
+    head-motion transforms, BOLD reference and brain mask (and, when fMRIPrep applied a
+    fieldmap to the run, the fieldmap).
+
+    Returns
+    -------
+    echo_files : :obj:`list` of :obj:`str`
+        The echoes, in echo order.
+    generate : :obj:`bool`
+        Whether they are the raw echoes, to generate with :func:`init_raw_echoes_wf`.
+
+    Raises
+    ------
+    ValueError
+        If the echoes can be neither collected nor generated.
+
+    """
+    import nibabel as nb
+
+    from fmripost_tedana.utils.bids import collect_echoes
+    from fmripost_tedana.utils.collect import run_echoes
+
+    run_name = Path(bold_file).name
+    collected = collect_echoes(fmriprep_dirs, run_inputs.entities)
+    if has_raw_bold and (force_resample or len(collected) < 2):
+        raw_echoes = run_echoes(bold_file)
+        if len(raw_echoes) < 2:
+            raise ValueError(f'tedana needs a multi-echo run, but {run_name} has a single echo.')
+
+        reason = (
+            'resampling was forced'
+            if force_resample
+            else "fMRIPrep's preprocessed echoes (--me-output-echos) were not found"
+        )
+        missing = missing_for_echoes(run_inputs)
+        if missing:
+            raise ValueError(
+                f'Cannot generate the echoes of {run_name} from the raw data ({reason}): '
+                f'missing {", ".join(missing)}.'
+            )
+
+        # As fMRIPrep, which refuses echoes of different shapes
+        shapes = {Path(echo).name: nb.load(echo).shape for echo in raw_echoes}
+        if len(set(shapes.values())) != 1:
+            raise ValueError(
+                'The raw echoes have different shapes: '
+                + ', '.join(f'{name} {shape}' for name, shape in shapes.items())
+            )
+
+        return raw_echoes, True
+
+    if force_resample:
+        raise ValueError(
+            f'Cannot generate the echoes of {run_name} (resampling was forced): the raw '
+            "dataset is needed, with fMRIPrep's derivatives given with --derivatives."
+        )
+
+    if len(collected) < 2:
+        raise ValueError(
+            f'tedana needs the preprocessed echoes of a multi-echo run, but {len(collected)} '
+            f'were found for {run_name}. Run fMRIPrep with --me-output-echos to write them, '
+            "or give the raw dataset and fMRIPrep's derivatives (--derivatives) to generate "
+            'them from the raw echoes.'
+        )
+
+    return collected, False
+
+
+def init_raw_echoes_wf(
     *,
     echo_files,
     metadata,
-    slice_timing,
-    fieldmap_id=None,
-    jacobian=False,
-    slice_time_ref=0.5,
-    fallback_readout_time=None,
-    mem_gb,
-    omp_nthreads=1,
-    name='echo_preproc_wf',
+    generation,
+    run_inputs,
+    omp_nthreads: int = 1,
+    reason: str = "*fMRIPrep*'s preprocessed echoes were not available",
+    name: str = 'raw_echoes_wf',
 ):
-    """Correct the raw echoes of a run for slice timing, head motion and distortions.
+    """Bring each raw echo of a run into its BOLD reference, as fMRIPrep would have.
 
-    Each echo is slice-timing corrected (with AFNI's ``3dTshift``, if ``slice_timing``)
-    and then resampled to fMRIPrep's BOLD reference in a single step, with fMRIPrep's
-    head-motion transforms and, with a field map, its susceptibility distortion
-    correction, as fMRIPrep's :func:`~fmriprep.workflows.bold.fit.init_bold_native_wf`
-    does for the echoes it writes with ``--me-output-echos``.
-
-    Workflow Graph
-        .. workflow::
-            :graph2use: orig
-            :simple_form: yes
-
-            from fmripost_tedana.workflows.echoes import init_echo_preproc_wf
-
-            wf = init_echo_preproc_wf(
-                echo_files=['echo-1_bold.nii.gz', 'echo-2_bold.nii.gz', 'echo-3_bold.nii.gz'],
-                metadata={
-                    'RepetitionTime': 2.0,
-                    'SliceTiming': [0.0, 0.5, 1.0, 1.5],
-                    'PhaseEncodingDirection': 'j-',
-                    'TotalReadoutTime': 0.05,
-                },
-                slice_timing=True,
-                fieldmap_id='auto00000',
-                jacobian=True,
-                mem_gb={'filesize': 1, 'resampled': 1},
-            )
+    Each echo is validated and slice-timing corrected as fMRIPrep corrected the run
+    (:func:`~fmripost_tedana.workflows.resampling.init_bold_minimal_wf`), and resampled
+    into the run's BOLD reference in one step with *nipost*, with fMRIPrep's head-motion
+    transforms and, when fMRIPrep applied a fieldmap to the run, its fieldmap
+    (:func:`~fmripost_tedana.workflows.resampling.init_bold_resample_wf`).
+    How fMRIPrep processed the run (slice timing, Jacobian modulation, readout time) is
+    resolved once for all echoes, from the first one
+    (:func:`~fmripost_tedana.workflows.runs.resolve_generation`).
 
     Parameters
     ----------
     echo_files : :obj:`list` of :obj:`str`
         The raw BOLD series of each echo, in echo order.
-    metadata : :obj:`dict`
-        Metadata of the first echo.
-    slice_timing : :obj:`bool`
-        Whether to correct the echoes for slice timing.
-    fieldmap_id : :obj:`str` or None
-        ID of the field map fMRIPrep corrected the run's distortions with, if any.
-    jacobian : :obj:`bool`
-        Whether to modulate the intensities with the Jacobian of the distortion.
-    slice_time_ref : :obj:`float`
-        The fraction of the range of the slice times to correct to.
-    fallback_readout_time : :obj:`float`, ``'estimated'`` or None
-        The readout time to use when the metadata have none, as fMRIPrep's
-        ``--fallback-total-readout-time``.
-    mem_gb : :obj:`dict`
-        Memory estimates of a BOLD series (see
-        :func:`~fmriprep.utils.misc.estimate_bold_mem_usage`).
+    metadata : :obj:`list` of :obj:`dict`
+        Metadata of each echo.
+    generation : :class:`~fmripost_tedana.workflows.runs.Generation`
+        How fMRIPrep processed the run.
+    run_inputs : :class:`~fmripost_tedana.utils.collect.RunInputs`
+        The run's collected derivatives.
     omp_nthreads : :obj:`int`
-        Number of threads of each resampling.
+        Threads of each resampling.
+    reason : :obj:`str`
+        Why the echoes are generated, for the boilerplate.
     name : :obj:`str`
         Name of the workflow.
-
-    Inputs
-    ------
-    echo_files
-        The raw BOLD series of each echo (set to ``echo_files``).
-    bold_ref
-        An image on the grid of fMRIPrep's BOLD reference (e.g., its brain mask).
-    hmc_xfm
-        fMRIPrep's head-motion transforms, from each volume to the BOLD reference.
-    boldref2fmap_xfm
-        fMRIPrep's transform from the BOLD reference to the field map.
-    fmap_coeff
-        The B-spline coefficients of the field map.
-    skip_vols
-        Number of non-steady-state volumes, which slice-timing correction ignores.
 
     Outputs
     -------
     echo_files
-        The preprocessed echoes, on the grid of the BOLD reference, in echo order.
+        The echoes, in the run's BOLD reference, in echo order.
+
     """
-    from fmriprep.interfaces.resampling import (
-        DistortionParameters,
-        ReconstructFieldmap,
-        ReconstructGradient,
-        ResampleSeries,
-    )
-    from fmriprep.workflows.bold.stc import TShift
+    import nibabel as nb
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
-    from niworkflows.interfaces.header import CopyXForm, ValidateImage
+
+    from fmripost_tedana.interfaces.nipost import estimate_resample_mem_gb
+    from fmripost_tedana.workflows.resampling import (
+        get_target_grid,
+        init_bold_minimal_wf,
+        init_bold_resample_wf,
+    )
+    from fmripost_tedana.workflows.runs import target_shape
 
     workflow = Workflow(name=name)
-    inputnode = pe.Node(
-        niu.IdentityInterface(
-            fields=[
-                'echo_files',
-                'bold_ref',
-                'hmc_xfm',
-                'boldref2fmap_xfm',
-                'fmap_coeff',
-                'skip_vols',
-            ],
-        ),
-        name='inputnode',
-    )
-    inputnode.inputs.echo_files = echo_files
     outputnode = pe.Node(niu.IdentityInterface(fields=['echo_files']), name='outputnode')
     merge_echoes = pe.Node(niu.Merge(len(echo_files)), name='merge_echoes')
     workflow.connect([(merge_echoes, outputnode, [('out', 'echo_files')])])
 
-    if fieldmap_id:
-        distortion_params = pe.Node(
-            DistortionParameters(metadata=metadata, fallback=fallback_readout_time),
-            name='distortion_params',
-            run_without_submitting=True,
+    target = get_target_grid(ECHO_PLAN, run_inputs)
+    descs = []
+    for echo, (echo_file, echo_metadata) in enumerate(
+        zip(echo_files, metadata, strict=True),
+        start=1,
+    ):
+        bold_minimal_wf = init_bold_minimal_wf(
+            bold_file=echo_file,
+            metadata=echo_metadata,
+            stc=generation.stc,
+            stc_skip_vols=generation.stc_skip_vols,
+            name=f'bold_minimal_echo{echo}_wf',
+        )
+        mem_gb = estimate_resample_mem_gb(
+            nb.load(echo_file).shape,
+            target_shape(target),
+            fieldmap=bool(run_inputs.fmap_id),
+            jacobian=generation.jacobian,
+        )
+        bold_resample_wf = init_bold_resample_wf(
+            metadata=echo_metadata,
+            run_inputs=run_inputs,
+            plan=ECHO_PLAN,
+            target=target,
+            jacobian=generation.jacobian,
+            fallback_trt=generation.fallback_trt,
+            omp_nthreads=omp_nthreads,
+            mem_gb=mem_gb,
+            name=f'bold_func_echo{echo}_wf',
         )
         workflow.connect([
-            (inputnode, distortion_params, [(('echo_files', _first), 'in_file')]),
-        ])  # fmt:skip
-        boldref_fmap = pe.Node(
-            ReconstructFieldmap(inverse=[True]),
-            name='boldref_fmap',
-            mem_gb=1,
-        )
-        workflow.connect([
-            (inputnode, boldref_fmap, [
-                ('bold_ref', 'target_ref_file'),
-                ('boldref2fmap_xfm', 'transforms'),
-                ('fmap_coeff', 'in_coeffs'),
+            (bold_minimal_wf, bold_resample_wf, [
+                ('outputnode.bold_minimal', 'inputnode.bold_minimal'),
             ]),
+            (bold_resample_wf, merge_echoes, [('outputnode.bold', f'in{echo}')]),
         ])  # fmt:skip
 
-    if fieldmap_id and jacobian:
-        boldref_grad = pe.Node(
-            ReconstructGradient(inverse=[True]),
-            name='boldref_grad',
-            mem_gb=1,
-        )
-        workflow.connect([
-            (inputnode, boldref_grad, [
-                ('bold_ref', 'target_ref_file'),
-                ('boldref2fmap_xfm', 'transforms'),
-                ('boldref2fmap_xfm', 'epi2fmap_xfm'),
-                ('fmap_coeff', 'in_coeffs'),
-            ]),
-        ])  # fmt:skip
+        # Every echo is processed alike, so the boilerplate describes the first one
+        for child in (bold_minimal_wf, bold_resample_wf):
+            if echo == 1:
+                descs.append(child.__desc__ or '')
 
-    if slice_timing:
-        tzero = slice_timing_reference(metadata, slice_time_ref)
+            child.__desc__ = ''
 
-    for echo in range(1, len(echo_files) + 1):
-        validate = pe.Node(ValidateImage(), name=f'validate_echo{echo}')
-        resample = pe.Node(
-            ResampleSeries(),
-            name=f'resample_echo{echo}',
-            n_procs=omp_nthreads,
-            mem_gb=mem_gb['resampled'],
-        )
-        resample.inputs.num_threads = omp_nthreads
-        workflow.connect([
-            (inputnode, validate, [(('echo_files', _select, echo - 1), 'in_file')]),
-            (inputnode, resample, [
-                ('bold_ref', 'ref_file'),
-                ('hmc_xfm', 'transforms'),
-            ]),
-            (resample, merge_echoes, [('out_file', f'in{echo}')]),
-        ])  # fmt:skip
-
-        if slice_timing:
-            stc = pe.Node(
-                TShift(
-                    outputtype='NIFTI_GZ',
-                    tr=f'{metadata["RepetitionTime"]}s',
-                    slice_timing=metadata['SliceTiming'],
-                    slice_encoding_direction=metadata.get('SliceEncodingDirection', 'k'),
-                    tzero=tzero,
-                ),
-                name=f'stc_echo{echo}',
-                mem_gb=mem_gb['filesize'] * 2,
-            )
-            copy_xform = pe.Node(CopyXForm(), name=f'copy_xform_echo{echo}', mem_gb=0.1)
-            workflow.connect([
-                (inputnode, stc, [('skip_vols', 'ignore')]),
-                (validate, stc, [('out_file', 'in_file')]),
-                (stc, copy_xform, [('out_file', 'in_file')]),
-                (validate, copy_xform, [('out_file', 'hdr_file')]),
-                (copy_xform, resample, [('out_file', 'in_file')]),
-            ])  # fmt:skip
-        else:
-            workflow.connect([(validate, resample, [('out_file', 'in_file')])])
-
-        if fieldmap_id:
-            workflow.connect([
-                (distortion_params, resample, [
-                    ('readout_time', 'ro_time'),
-                    ('pe_direction', 'pe_dir'),
-                ]),
-                (boldref_fmap, resample, [('out_file', 'fieldmap')]),
-            ])  # fmt:skip
-
-        if fieldmap_id and jacobian:
-            workflow.connect([(boldref_grad, resample, [('out_file', 'fieldmap_gradient')])])
-
+    workflow.__desc__ = (
+        f'The {len(echo_files)} echoes were generated from the raw data ({reason}), '
+        f'each as follows. {"".join(descs)}'
+    )
     return workflow
-
-
-def _first(inlist):
-    return inlist[0]
-
-
-def _select(inlist, index):
-    return inlist[index]

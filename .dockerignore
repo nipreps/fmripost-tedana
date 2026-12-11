@@ -12,3 +12,6 @@ fmripost_tedana.egg-info/**/*
 fmripost_tedana.egg-info
 .eggs/**/*
 .eggs
+
+# pixi environments
+.pixi/

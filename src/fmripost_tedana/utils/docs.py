@@ -37,12 +37,11 @@ from fmripost_tedana.data import load as load_data
 def _write_skeleton(root):
     """Write a minimal fMRIPrep derivatives dataset with one multi-echo BOLD run of sub-01.
 
-    The run has three echoes in the native BOLD space (as written by fMRIPrep's
-    ``--me-output-echos``), a brain mask and confounds, as well as the combined
-    series and its brain mask in the T1w and MNI152NLin6Asym (res-2) spaces.
+    The run has three echoes in its BOLD reference (as written by fMRIPrep's
+    ``--me-output-echos``), the BOLD reference, its brain mask and confounds, as well as
+    the combined series and its brain mask in the T1w and MNI152NLin6Asym (res-2) spaces.
     There is also a T1w reference with its brain mask and segmentation, the transform
-    from the BOLD
-    reference to the T1w space, and the transforms from the T1w space to
+    from the BOLD reference to the T1w space, and the transforms from the T1w space to
     MNI152NLin2009cAsym and MNI152NLin6Asym.
     The BOLD series are tiny images: building the workflows reads their headers only.
     """
@@ -74,6 +73,9 @@ def _write_skeleton(root):
         )
 
     mask.to_filename(func_dir / 'sub-01_task-rest_desc-brain_mask.nii.gz')
+    nb.Nifti1Image(np.zeros(bold.shape[:3], dtype=np.int16), bold.affine).to_filename(
+        func_dir / 'sub-01_task-rest_desc-coreg_boldref.nii.gz',
+    )
 
     for space in ('space-MNI152NLin6Asym_res-2', 'space-T1w'):
         stem = f'sub-01_task-rest_{space}_desc-preproc_bold'

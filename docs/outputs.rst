@@ -16,9 +16,10 @@ upcoming `BEP 011`_ and `BEP 012`_).
     that allows the user a thorough visual assessment of the quality
     of processing and ensures the transparency of *fMRIPost-tedana* operation.
 
-2.  **Derivatives (denoised data)**:
-    The optimally combined and the denoised BOLD series, and the T2* and S0 maps,
-    in the native BOLD space and in the spaces requested with ``--output-spaces``.
+2.  **Derivatives**:
+    The optimally combined BOLD series, the T2* and S0 maps, and the denoised BOLD series
+    requested with ``--denoising-method``, in the BOLD reference and in the spaces
+    requested with ``--output-spaces``.
 
 3.  **ICA outputs**:
     Outputs from the independent component analysis (ICA):
@@ -62,7 +63,7 @@ For each run, they show:
   power spectrum of each, in red if *tedana* rejected it;
 - the kappa and rho of each component, by classification;
 - *fMRIPrep*'s "carpet" plots of the optimally combined data, and of the data denoised with
-  each method of ``--denoising-method``, in the native BOLD space, with the head motion
+  each method of ``--denoising-method``, in the BOLD reference, with the head motion
   and framewise displacement from *fMRIPrep*'s confounds.
   The voxels are grouped by tissue with *fMRIPrep*'s carpet-plot parcellation of
   MNI152NLin2009cAsym, if its transform to the anatomical space is in the derivatives,
@@ -91,7 +92,7 @@ Functional derivatives
 Derivative data are written to ``<output dir>/sub-<label>/``.
 All derivatives contain ``task-<task_label>`` (mandatory) and ``run-<run_index>`` (optional),
 and these will be indicated with ``[specifiers]``.
-*tedana* denoises the data in the native BOLD space of *fMRIPrep*,
+*tedana* denoises the data in the BOLD reference of *fMRIPrep* (``func``),
 and its outputs there have no ``space`` entity.
 They describe the combined echoes, so they have no ``echo`` entity::
 
@@ -110,16 +111,18 @@ They describe the combined echoes, so they have no ``echo`` entity::
 - ``desc-optcom_bold``: the echoes, combined with a T2*-weighted average.
 - ``desc-<method>Denoised_bold``: the optimally combined data, without the ICA
   components that *tedana* rejected, for each method of ``--denoising-method``
-  (as *fMRIPost-AROMA*'s):
+  (as *fMRIPost-AROMA*'s).
+  By default, as in *fMRIPost-AROMA*, no denoised series is written: the mixing matrix and
+  the classification of the components can be used to denoise the data, e.g., in a
+  confound regression. ``--tedort`` alone requests the ``orthaggr`` series.
 
-  - ``nonaggr`` (the default): all of the components are fit to the data, and the fit of
+  - ``nonaggr``: all of the components are fit to the data, and the fit of
     the rejected ones is subtracted, so that the variance they share with the accepted
     components is kept. This is *tedana*'s own denoising.
   - ``aggr``: the rejected components are regressed out, with the variance they share with
     the accepted components.
   - ``orthaggr``: the part of the rejected components that is orthogonal to the accepted
-    ones is regressed out. This is *tedana*'s denoising with ``--tedort``,
-    which selects it by default.
+    ones is regressed out. This is *tedana*'s denoising with ``--tedort``.
 - ``T2starmap`` and ``S0map``: the T2* (in seconds) and S0 estimated in each voxel.
 - ``desc-adaptiveGoodSignal_mask``: the number of echoes with good signal in each voxel.
 - ``desc-ICA_components`` and ``desc-ICA_mixing``: the maps and time series of
@@ -134,17 +137,18 @@ the BOLD series and component time series.
 Output spaces
 ~~~~~~~~~~~~~
 
-By default, the outputs are only written in the native BOLD space.
+By default, the outputs are only written in the BOLD reference.
 ``--output-spaces`` selects the spaces to write them in:
-``func`` for the native BOLD space, ``T1w`` (or ``anat``) for the anatomical space,
+``func`` for the BOLD reference, ``T1w`` (or ``anat``) for the anatomical space,
 and standard spaces such as ``MNI152NLin2009cAsym:res-2``.
 For example, ``--output-spaces func T1w MNI152NLin2009cAsym:res-2``
 writes the outputs in all three.
 
-As in *fMRIPost-AROMA*, the data are denoised in each target space.
-*tedana* estimates its ICA components in the native BOLD space, and their time series
-are the same in every space, so *fMRIPrep*'s preprocessed BOLD series in a target space
-(``space-<space>[_res-<res>]_desc-preproc_bold``, the echoes optimally combined by
+As in *fMRIPost-AROMA*, the data are denoised in each output space.
+*tedana* estimates its ICA components in the BOLD reference, and their time series
+are the same in every space, so *fMRIPrep*'s preprocessed BOLD series in an output space
+(``space-<space>[_cohort-<label>][_res-<res>]_desc-preproc_bold``, the echoes optimally
+combined by
 *fMRIPrep*) is denoised with them, and nothing is resampled but the T2* and S0 maps.
 The denoised series is limited to *fMRIPrep*'s brain mask in that space, which is copied
 to the outputs.
@@ -157,32 +161,47 @@ its configuration file (``sub-<label>/log/<run>/fmriprep.toml``).
 When these differ from ``--fittype`` and ``--combmode`` (``loglin`` and ``t2s`` by default),
 when *tedana* removed the global signal (``--gscontrol gsr``),
 or when the configuration file is not found,
-a warning is logged and shown in the summary of the run in the visual report.
+a warning is logged and shown in the summary of the run in the visual report
+(an error, with ``--error-on-warnings``).
+These checks are only made when a denoised series is written.
 
-With ``--force resample``, and in the target spaces in which *fMRIPrep*'s preprocessed
+With ``--force resample``, and in the output spaces in which *fMRIPrep*'s preprocessed
 series is not found, *tedana*'s optimally combined series is instead resampled from
-the native BOLD space, and denoised in the target space.
-This series, the T2* and S0 maps, and the brain mask are resampled in a single step,
-with *fMRIPrep*'s coregistration transform and, for standard spaces,
-its spatial normalization transform; in the anatomical space, they keep the resolution
-of the BOLD data.
-The series is resampled with cubic B-spline interpolation, by *fMRIPrep*'s resampling
-workflow, the T2* and S0 maps with linear interpolation, and the brain mask with
-``MultiLabel`` interpolation (``antsApplyTransforms``), in either case.
-Templates with cohorts (e.g., ``MNIInfant:cohort-1``) are always resampled.
+the BOLD reference, and denoised in the output space.
+This series, the T2* and S0 maps, and the brain mask are resampled with *nipost*
+in a single step, with *fMRIPrep*'s coregistration transforms and, for template spaces,
+its spatial normalization transform; in the anatomical space and in templates without
+a resolution, they keep the resolution of the BOLD data.
+The series is resampled with cubic B-spline interpolation, the T2* and S0 maps with
+linear interpolation, and the brain mask with nearest-neighbor interpolation.
+With ``--force resample``, the echoes are also generated from the raw data, so that
+all outputs come from one resampling pipeline: the raw dataset must be given, with
+*fMRIPrep*'s derivatives in ``--derivatives``.
 
 The transforms must be in the *fMRIPrep* derivatives in either case.
 The outputs in the target spaces are::
 
   sub-<label>/
     func/
-      sub-<label>_[specifiers]_space-<space>[_res-<res>]_desc-<method>Denoised_bold.nii.gz
-      sub-<label>_[specifiers]_space-<space>[_res-<res>]_T2starmap.nii.gz
-      sub-<label>_[specifiers]_space-<space>[_res-<res>]_S0map.nii.gz
-      sub-<label>_[specifiers]_space-<space>[_res-<res>]_desc-brain_mask.nii.gz
-      sub-<label>_[specifiers]_space-<space>[_res-<res>]_desc-optcom_bold.nii.gz
+      sub-<label>_[specifiers]_space-<space>[_cohort-<label>][_res-<res>]_desc-<method>Denoised_bold.nii.gz
+      sub-<label>_[specifiers]_space-<space>[_cohort-<label>][_res-<res>]_T2starmap.nii.gz
+      sub-<label>_[specifiers]_space-<space>[_cohort-<label>][_res-<res>]_S0map.nii.gz
+      sub-<label>_[specifiers]_space-<space>[_cohort-<label>][_res-<res>]_desc-brain_mask.nii.gz
+      sub-<label>_[specifiers]_space-<space>[_cohort-<label>][_res-<res>]_desc-optcom_bold.nii.gz
+
+The anatomical space is named ``space-T1w``, also when requested as ``anat``.
 
 The optimally combined series (``desc-optcom``) is only written in the spaces it was
 resampled to: elsewhere, *fMRIPrep*'s preprocessed series is the same data.
-The adaptive mask and the ICA component maps are only written in the native BOLD space,
+The adaptive mask and the ICA component maps are only written in the BOLD reference,
 and the tables (the mixing matrix and the component metrics) are always written.
+
+With ``--cifti-output``, *fMRIPrep*'s CIFTI dense time series
+(``space-fsLR_den-<density>_bold.dtseries.nii``) is denoised with *tedana*'s ICA
+components, with each method of ``--denoising-method``::
+
+  sub-<label>/
+    func/
+      sub-<label>_[specifiers]_space-fsLR_den-<density>_desc-<method>Denoised_bold.dtseries.nii
+
+It cannot be generated: *fMRIPrep* must have been run with the same ``--cifti-output``.

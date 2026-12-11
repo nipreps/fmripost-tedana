@@ -1,0 +1,21 @@
+# nipost spec for the fMRIPrep derivatives that fMRIPost-tedana needs beyond the
+# shared spec (collect.yml). See fmripost_tedana.utils.bids.
+#
+# Entity names follow niworkflows' nipreps.json, which nipost uses to index datasets.
+
+# The preprocessed BOLD series of each echo of a multi-echo run, in the run's BOLD
+# reference (no space entity), which fMRIPrep writes with --me-output-echos.
+# "{echo}" is bound to bids.layout.Query.ANY, so the optimally combined series
+# (without an echo entity) is not matched.
+echoes:
+  queries:
+    bold:
+      entities:
+        - datatype: func
+          echo: "{echo}"
+          part: [mag, null]
+          space: null
+          desc: preproc
+          suffix: bold
+          extension: [.nii.gz, .nii]
+      multi: true

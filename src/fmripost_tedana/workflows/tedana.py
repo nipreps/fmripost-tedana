@@ -32,7 +32,7 @@ from nipype.pipeline import engine as pe
 
 from fmripost_tedana import config
 
-#: tedana's images, which are in the native BOLD space, as
+#: tedana's images, which are in the BOLD reference (``func``), as
 #: (output of :class:`~fmripost_tedana.interfaces.tedana.Tedana`, entities).
 #: The BOLD series, the T2* and S0 maps are also resampled to the other output spaces.
 NATIVE_DERIVATIVES = (
@@ -51,17 +51,22 @@ TABULAR_DERIVATIVES = (
 
 
 def denoising_methods() -> list[str]:
-    """The denoising methods of ``--denoising-method`` (each once), or their default."""
+    """The denoising methods of ``--denoising-method`` (each once).
+
+    By default, no denoised series is written, as in fMRIPost-AROMA: tedana's ICA mixing
+    matrix and the classification of its components are its outputs. ``--tedort`` alone
+    requests the ``orthaggr`` series, which is how tedana itself denoises with it.
+    """
     if config.workflow.denoise_method:
         return list(dict.fromkeys(config.workflow.denoise_method))
 
-    return ['orthaggr' if config.workflow.tedort else 'nonaggr']
+    return ['orthaggr'] if config.workflow.tedort else []
 
 
 def denoised_outputs() -> tuple:
     """The denoised BOLD series, as (output of :func:`init_tedana_wf`, entities).
 
-    The series of each method of ``--denoising-method`` is named as fMRIPost-AROMA's,
+    The series of each method of :func:`denoising_methods` is named as fMRIPost-AROMA's,
     e.g., ``desc-nonaggrDenoised_bold``.
     """
     return tuple(
@@ -113,8 +118,8 @@ def init_tedana_wf(
     mem_gb : :obj:`float`
         Memory that tedana is expected to need, in GB.
     native_outputs : :obj:`bool`
-        Whether to write tedana's images, and the denoised series, in the native BOLD space
-        (the denoised series are computed for the carpet plots either way).
+        Whether to write tedana's images, and the denoised series, in the BOLD reference
+        (``func``; the denoised series are computed for the carpet plots either way).
         Its tables (the ICA mixing matrix and the component metrics) are always written.
     name : :obj:`str`
         Name of the workflow.
@@ -122,7 +127,7 @@ def init_tedana_wf(
     Inputs
     ------
     echo_files
-        Preprocessed BOLD series of each echo, in the native BOLD space, ordered by echo.
+        Preprocessed BOLD series of each echo, in the BOLD reference, ordered by echo.
     bold_mask
         Brain mask in the space of ``echo_files``.
     warnings
@@ -139,7 +144,7 @@ def init_tedana_wf(
         to denoise the data in other spaces.
     <method>Denoised
         The optimally combined series, denoised with each method of ``--denoising-method``
-        (see :func:`denoised_outputs`), in the native BOLD space.
+        (see :func:`denoised_outputs`), in the BOLD reference.
     """
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
     from tedana import __version__ as tedana_version
@@ -260,7 +265,7 @@ are in the run's section of this report.
         workflow.connect([(tedana, ds_output, [(output, 'in_file')])])
 
     # The rejected components are removed from the optimally combined data with each
-    # method, in the native BOLD space (other spaces are denoised in their own workflows)
+    # method, in the BOLD reference (other spaces are denoised in their own workflows)
     for method, (output, entities) in zip(denoising_methods(), denoised_outputs(), strict=True):
         denoise = pe.Node(
             TedanaDenoise(method=method),
@@ -390,10 +395,11 @@ def init_carpetplot_wf(
     metadata: dict,
     skip_vols: int,
     segmentation: str,
+    coreg_xfms: list[str],
     mem_gb: float,
     name: str = 'carpetplot_wf',
 ):
-    """Plot tedana's BOLD series with fMRIPrep's carpet plots, in the native BOLD space.
+    """Plot tedana's BOLD series with fMRIPrep's carpet plots, in the BOLD reference.
 
     The plots are those of fMRIPrep and fMRIPost-AROMA (``FMRISummary``): the head motion
     and framewise displacement from fMRIPrep's confounds, over a carpet plot of the
@@ -414,6 +420,7 @@ def init_carpetplot_wf(
                     metadata={'RepetitionTime': 2.0},
                     skip_vols=0,
                     segmentation='template',
+                    coreg_xfms=['from-boldref_to-T1w_mode-image_desc-coreg_xfm.txt'],
                     mem_gb=1,
                 )
 
@@ -434,17 +441,17 @@ def init_carpetplot_wf(
         MNI152NLin2009cAsym (``template``; cortical and deep gray matter, white matter and
         CSF, and cerebellum), or the anatomical segmentation (``dseg``; gray matter, and
         white matter and CSF).
+    coreg_xfms : :obj:`list` of :obj:`str`
+        fMRIPrep's transforms from the BOLD reference to the anatomical space, in order.
 
     Inputs
     ------
     <series>
-        BOLD series in the native BOLD space.
+        BOLD series in the BOLD reference.
     bold_mask
-        Brain mask in the native BOLD space.
+        Brain mask in the BOLD reference.
     confounds_file
         fMRIPrep's confounds.
-    boldref2anat_xfm
-        fMRIPrep's transform from the BOLD reference to the anatomical space.
     std2anat_xfm
         fMRIPrep's transform from MNI152NLin2009cAsym to the anatomical space
         (``template`` segmentation).
@@ -465,7 +472,6 @@ def init_carpetplot_wf(
                 *series,
                 'bold_mask',
                 'confounds_file',
-                'boldref2anat_xfm',
                 'std2anat_xfm',
                 'anat_dseg',
             ],
@@ -473,7 +479,9 @@ def init_carpetplot_wf(
         name='inputnode',
     )
 
-    # The tissues, on the grid of the BOLD series (ANTs takes target-to-source order)
+    # The tissues, on the grid of the BOLD series. ANTs maps the points of the BOLD
+    # reference through each transform in turn: the inverse of each coregistration
+    # transform, and then the transform from the anatomical space to the template.
     resample_segmentation = pe.Node(
         ApplyTransforms(
             dimension=3,
@@ -496,23 +504,21 @@ def init_carpetplot_wf(
                 extension=['.nii', '.nii.gz'],
             ),
         )
-        resample_segmentation.inputs.invert_transform_flags = [True, False]
-        merge_xfms = pe.Node(niu.Merge(2), name='merge_xfms', run_without_submitting=True)
+        resample_segmentation.inputs.invert_transform_flags = [True] * len(coreg_xfms) + [False]
+        merge_xfms = pe.Node(
+            niu.Function(function=_append, output_names=['out']),
+            name='merge_xfms',
+            run_without_submitting=True,
+        )
+        merge_xfms.inputs.items = list(coreg_xfms)
         workflow.connect([
-            (inputnode, merge_xfms, [
-                ('boldref2anat_xfm', 'in1'),
-                ('std2anat_xfm', 'in2'),
-            ]),
+            (inputnode, merge_xfms, [('std2anat_xfm', 'item')]),
             (merge_xfms, resample_segmentation, [('out', 'transforms')]),
         ])  # fmt:skip
     else:
-        resample_segmentation.inputs.invert_transform_flags = [True]
-        workflow.connect([
-            (inputnode, resample_segmentation, [
-                ('anat_dseg', 'input_image'),
-                ('boldref2anat_xfm', 'transforms'),
-            ]),
-        ])  # fmt:skip
+        resample_segmentation.inputs.invert_transform_flags = [True] * len(coreg_xfms)
+        resample_segmentation.inputs.transforms = list(coreg_xfms)
+        workflow.connect([(inputnode, resample_segmentation, [('anat_dseg', 'input_image')])])
 
     parcels = pe.Node(
         niu.Function(function=_carpet_parcellation),
@@ -569,6 +575,11 @@ def init_carpetplot_wf(
         ])  # fmt:skip
 
     return workflow
+
+
+def _append(items, item):
+    """Append an item to a list."""
+    return [*items, item]
 
 
 def _carpet_parcellation(segmentation, source):
@@ -634,6 +645,13 @@ def _denoising_desc():
         ),
     }
     methods = [descs[method] for method in denoising_methods()]
+    if not methods:
+        return (
+            'No denoised series was written (see `--denoising-method`): the ICA mixing '
+            'matrix and the classification of the components can be used to denoise the '
+            'data.\n'
+        )
+
     if len(methods) == 1:
         return f'To denoise the data, {methods[0]}.\n'
 

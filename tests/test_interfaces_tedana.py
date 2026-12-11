@@ -238,6 +238,82 @@ def test_tedana_denoise(tmp_path):
     assert np.allclose(denoised[mask > 0], expected, atol=1e-4)
 
 
+def test_tedana_denoise_cifti(tmp_path):
+    """A CIFTI dense time series is denoised at every grayordinate, as a NIfTI series."""
+    import nibabel as nb
+    import numpy as np
+    import pandas as pd
+    import pytest
+
+    from fmripost_tedana.interfaces.tedana import TedanaDenoise
+    from fmripost_tedana.utils.cifti import is_cifti
+
+    rng = np.random.default_rng(0)
+    n_vols, skip_vols, tr = 30, 2, 2.0
+    mixing = rng.standard_normal((n_vols, 3))
+    columns = ['ICA_00', 'ICA_01', 'ICA_02']
+    pd.DataFrame(mixing, columns=columns).to_csv(tmp_path / 'mixing.tsv', sep='\t', index=False)
+    pd.DataFrame(
+        {'Component': columns, 'classification': ['rejected', 'accepted', 'rejected']},
+    ).to_csv(tmp_path / 'metrics.tsv', sep='\t', index=False)
+
+    # 10 vertices of each cortex and 8 voxels: the voxels are also a NIfTI series
+    volume_mask = np.zeros((2, 2, 3), bool)
+    volume_mask[:, :, :2] = True
+    brain_models = (
+        nb.cifti2.BrainModelAxis.from_mask(np.ones(10, bool), name='cortex_left')
+        + nb.cifti2.BrainModelAxis.from_mask(np.ones(10, bool), name='cortex_right')
+        + nb.cifti2.BrainModelAxis.from_mask(volume_mask, affine=np.eye(4), name='thalamus_left')
+    )
+    data = (rng.standard_normal((n_vols + skip_vols, 28)) + 100).astype(np.float32)
+    series = nb.cifti2.SeriesAxis(start=0, step=tr, size=data.shape[0], unit='SECOND')
+    cifti = nb.Cifti2Image(data, header=(series, brain_models))
+    cifti.nifti_header.set_intent('ConnDenseSeries')
+    cifti.to_filename(tmp_path / 'bold.dtseries.nii')
+
+    volume = np.zeros((*volume_mask.shape, data.shape[0]), np.float32)
+    volume[volume_mask] = data[:, 20:].T
+    nb.Nifti1Image(volume, np.eye(4)).to_filename(tmp_path / 'bold.nii.gz')
+    nb.Nifti1Image(volume_mask.astype(np.uint8), np.eye(4)).to_filename(tmp_path / 'mask.nii.gz')
+
+    inputs = {
+        'method': 'nonaggr',
+        'mixing': str(tmp_path / 'mixing.tsv'),
+        'metrics': str(tmp_path / 'metrics.tsv'),
+        'skip_vols': skip_vols,
+    }
+    denoised = nb.load(
+        TedanaDenoise(bold_file=str(tmp_path / 'bold.dtseries.nii'), **inputs)
+        .run(cwd=tmp_path)
+        .outputs.denoised_file
+    )
+    assert is_cifti(denoised)
+    assert denoised.shape == (n_vols, 28)
+    assert denoised.header.get_axis(1) == brain_models
+    # The timing of the series starts after the non-steady-state volumes
+    assert denoised.header.get_axis(0).start == skip_vols * tr
+
+    (tmp_path / 'nifti').mkdir()
+    nifti = nb.load(
+        TedanaDenoise(
+            bold_file=str(tmp_path / 'bold.nii.gz'),
+            mask_file=str(tmp_path / 'mask.nii.gz'),
+            **inputs,
+        )
+        .run(cwd=tmp_path / 'nifti')
+        .outputs.denoised_file
+    )
+    assert np.allclose(
+        denoised.get_fdata()[:, 20:],
+        nifti.get_fdata()[volume_mask].T,
+        atol=1e-4,
+    )
+
+    # A NIfTI series needs a mask
+    with pytest.raises(ValueError, match='needs a mask'):
+        TedanaDenoise(bold_file=str(tmp_path / 'bold.nii.gz'), **inputs).run(cwd=tmp_path)
+
+
 def test_tedana_denoise_volume_mismatch(tmp_path):
     import nibabel as nb
     import numpy as np

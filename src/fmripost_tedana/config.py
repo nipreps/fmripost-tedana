@@ -579,11 +579,21 @@ del _oc_policy
 class workflow(_Config):
     """Configure the particular execution graph of this workflow."""
 
-    ignore = None
-    """Ignore particular steps for *fMRIPost-tedana* (``slicetiming`` and/or
-    ``fmap-jacobian``), when the echoes are preprocessed from the raw data."""
+    err_on_warn = False
+    """Raise an error, instead of a warning, when the pipeline's checks of its inputs
+    or outputs fail."""
+    force = []
+    """Force selected processing choices: ``resample`` (generate the echoes from the raw
+    BOLD series even when fMRIPrep wrote them, and resample tedana's outputs to every
+    output space instead of denoising fMRIPrep's series there), ``slicetiming`` or
+    ``fmap-jacobian`` (apply them to the raw echoes whatever fMRIPrep's records say)."""
+    ignore = []
+    """Ignore selected aspects of the input dataset: ``slicetiming`` or
+    ``fmap-jacobian`` (do not apply them to the raw echoes, whatever fMRIPrep's records
+    say)."""
     cifti_output = None
-    """Generate HCP Grayordinates, accepts either ``'91k'`` (default) or ``'170k'``."""
+    """Process fMRIPrep's CIFTI dense time series at ``'91k'`` or ``'170k'``
+    grayordinates."""
     dummy_scans = None
     """Set a number of initial scans to be considered nonsteady states."""
     slice_time_ref = 0.5
@@ -604,19 +614,15 @@ class workflow(_Config):
     maxrestart = 10
     """Maximum number of attempts of tedana's ICA."""
     tedort = False
-    """Orthogonalize rejected components w.r.t. accepted components before denoising.
-    Without :py:attr:`denoise_method`, denoise with ``orthaggr``."""
+    """Orthogonalize rejected components w.r.t. accepted components before denoising,
+    in tedana's own outputs. Without :py:attr:`denoise_method`, it requests the
+    ``orthaggr`` denoised series."""
     denoise_method = None
     """How the rejected ICA components are removed (``aggr``, ``nonaggr`` and/or
-    ``orthaggr``). By default, ``orthaggr`` with :py:attr:`tedort`, else ``nonaggr``."""
+    ``orthaggr``), one denoised series per method. By default, no denoised series is
+    written (``orthaggr`` with :py:attr:`tedort`)."""
     gscontrol = None
     """Additional denoising of spatially diffuse noise by tedana (``mir`` and/or ``gsr``)."""
-    force = None
-    """Force particular steps for *fMRIPost-tedana*. With ``resample``, denoise tedana's
-    optimally combined data, resampled to each target space, instead of fMRIPrep's
-    preprocessed data in that space. With ``fmap-jacobian``, modulate the echoes
-    preprocessed from the raw data by the Jacobian of the distortion, whatever the
-    field map."""
     png_cmap = 'coolwarm'
     """Colormap for the figures of tedana's report."""
 
@@ -796,27 +802,23 @@ def init_spaces(checkpoint=True):
     """Initialize the :attr:`~workflow.spaces` setting."""
     from niworkflows.utils.spaces import Reference, SpatialReferences
 
-    spaces = execution.output_spaces or SpatialReferences()
-    if not isinstance(spaces, SpatialReferences):
+    from fmripost_tedana.utils.processing import DEFAULT_OUTPUT_SPACES
+
+    # Without --output-spaces, write outputs in the default spaces. An empty
+    # --output-spaces (already checkpointed by OutputReferencesAction) means no outputs.
+    spaces = execution.output_spaces
+    if spaces is None:
         spaces = SpatialReferences(
-            [ref for s in spaces.split(' ') for ref in Reference.from_string(s)]
+            [Reference(space, dict(spec)) for space, spec in DEFAULT_OUTPUT_SPACES]
+        )
+    elif not isinstance(spaces, SpatialReferences):
+        spaces = SpatialReferences(
+            [ref for s in spaces.split(' ') if s for ref in Reference.from_string(s)]
         )
 
+    # The cached references are the output spaces (see utils.planning.get_output_spaces)
     if checkpoint and not spaces.is_cached():
         spaces.checkpoint()
-
-    # Add the default standard space if not already present (required by several sub-workflows)
-    if 'MNI152NLin6Asym' not in spaces.get_spaces(nonstandard=False, dim=(3,)):
-        spaces.add(Reference('MNI152NLin6Asym', {}))
-
-    # Ensure user-defined spatial references for outputs are correctly parsed.
-    # Certain options require normalization to a space not explicitly defined by users.
-    # These spaces will not be included in the final outputs.
-    cifti_output = workflow.cifti_output
-    if cifti_output:
-        # CIFTI grayordinates to corresponding FSL-MNI resolutions.
-        vol_res = '2' if cifti_output == '91k' else '1'
-        spaces.add(Reference('MNI152NLin6Asym', {'res': vol_res}))
 
     # Make the SpatialReferences object available
     workflow.spaces = spaces
