@@ -24,6 +24,7 @@
 
 import json
 import os
+import re
 
 from fmripost_tedana import config
 from fmripost_tedana.utils.docs import mock_config
@@ -106,7 +107,8 @@ def test_init_single_run_wf_tedana_inputs():
         assert tedana.inputs.dummy_scans == 0
 
         # Outputs are named after the combined run in the native BOLD space
-        ds_denoised = run_wf.get_node('tedana_wf.ds_denoised')
+        ds_denoised = run_wf.get_node('tedana_wf.ds_nonaggrDenoised')
+        assert ds_denoised.inputs.desc == 'nonaggrDenoised'
         assert [os.path.basename(f) for f in ds_denoised.inputs.source_file] == [
             'sub-01_task-rest_bold.nii.gz',
         ]
@@ -165,18 +167,72 @@ def _set_output_spaces(spaces, monkeypatch):
 
 
 def test_init_single_run_wf_output_spaces(monkeypatch):
-    """tedana's outputs are resampled to the anatomical and standard spaces only."""
+    """fMRIPrep's data in the target spaces are denoised, and other spaces resampled."""
     with mock_config():
-        _set_output_spaces('T1w MNI152NLin2009cAsym:res-2', monkeypatch)
+        _set_output_spaces('T1w MNI152NLin2009cAsym:res-2 MNI152NLin6Asym:res-2', monkeypatch)
         bold_file = collect_bold_files('01')['bold'][0]
         run_wf = init_single_run_wf(bold_file)
 
         # The native BOLD space was not requested, but tedana's tables are written
-        assert run_wf.get_node('tedana_wf.ds_denoised') is None
+        assert run_wf.get_node('tedana_wf.ds_nonaggrDenoised') is None
+        assert run_wf.get_node('tedana_wf.denoise_nonaggr') is None
         assert run_wf.get_node('tedana_wf.ds_metrics') is not None
 
+        # fMRIPrep's series in the T1w and MNI152NLin6Asym spaces are denoised
+        assert run_wf.get_node('tedana_anat_wf') is None
+        for target, space, res, xfms in (
+            ('anat', 'space-T1w', None, ['coreg']),
+            ('MNI152NLin6Asym2', 'space-MNI152NLin6Asym_res-2', '2', ['MNI152NLin6Asym', 'coreg']),
+        ):
+            denoise = run_wf.get_node(f'denoise_nonaggr_{target}')
+            assert os.path.basename(denoise.inputs.bold_file) == (
+                f'sub-01_task-rest_{space}_desc-preproc_bold.nii.gz'
+            )
+            assert os.path.basename(denoise.inputs.mask_file) == (
+                f'sub-01_task-rest_{space}_desc-brain_mask.nii.gz'
+            )
+            assert denoise.inputs.skip_vols == 0
+            ds_denoised = run_wf.get_node(f'ds_nonaggrDenoised_{target}')
+            assert ds_denoised.inputs.space == space.split('_')[0].removeprefix('space-')
+            assert (ds_denoised.inputs.res if res else None) == res
+            resample = run_wf.get_node(f'resample_t2star_{target}')
+            assert [
+                re.search(r'(MNI152NLin6Asym|coreg)', os.path.basename(xfm)).group(1)
+                for xfm in resample.inputs.transforms
+            ] == xfms
+            assert run_wf.get_node(f'ds_bold_mask_{target}').inputs.in_file == [
+                denoise.inputs.mask_file
+            ]
+            assert run_wf.get_node(f'ds_optcom_{target}') is None
+
+        # fMRIPrep's settings could not be checked against tedana's
+        warnings = run_wf.get_node('tedana_wf.inputnode').inputs.warnings
+        assert len(warnings) == 1
+        assert 'fmriprep.toml' in warnings[0]
+
+        # MNI152NLin2009cAsym is not in fMRIPrep's derivatives, so it is resampled
+        iterator = run_wf.get_node('template_iterator_wf.inputnode')
+        assert iterator.inputs.template == ['MNI152NLin2009cAsym']
+        assert [os.path.basename(f) for f in iterator.inputs.anat2std_xfm] == [
+            'sub-01_from-T1w_to-MNI152NLin2009cAsym_mode-image_xfm.h5',
+        ]
+        assert run_wf.get_node('tedana_std_wf') is not None
+        assert run_wf.get_node('ds_optcom_std') is not None
+        assert run_wf.get_node('denoise_nonaggr_std') is not None
+        assert run_wf.get_node('ds_nonaggrDenoised_std') is not None
+        assert "*fMRIPrep*'s preprocessed BOLD series was denoised" in run_wf.__postdesc__
+        assert 'In MNI152NLin2009cAsym, *tedana*' in run_wf.__postdesc__
+
+
+def test_init_single_run_wf_force_resample(monkeypatch):
+    """With --force-resample, tedana's optimally combined data are resampled everywhere."""
+    with mock_config():
+        _set_output_spaces('T1w MNI152NLin6Asym:res-2', monkeypatch)
+        monkeypatch.setattr(config.workflow, 'force_resample', True)
+        monkeypatch.setattr(config.workflow, 'denoise_method', ['aggr', 'orthaggr'])
+        run_wf = init_single_run_wf(collect_bold_files('01')['bold'][0])
+
         anat_wf = run_wf.get_node('tedana_anat_wf')
-        assert anat_wf is not None
         inputnode = anat_wf.get_node('inputnode')
         assert (
             os.path.basename(inputnode.inputs.target_ref_file) == 'sub-01_desc-preproc_T1w.nii.gz'
@@ -185,18 +241,15 @@ def test_init_single_run_wf_output_spaces(monkeypatch):
             'sub-01_task-rest_from-boldref_to-T1w_mode-image_desc-coreg_xfm.txt'
         )
         assert inputnode.inputs.resolution == 'native'
-        for output in ('optcom', 'denoised', 't2star', 's0', 'bold_mask'):
-            ds_anat = run_wf.get_node(f'ds_{output}_anat')
-            assert ds_anat.inputs.space == 'T1w'
+        for output in ('optcom', 'aggrDenoised', 'orthaggrDenoised', 't2star', 's0', 'bold_mask'):
+            assert run_wf.get_node(f'ds_{output}_anat').inputs.space == 'T1w'
+            assert run_wf.get_node(f'ds_{output}_std') is not None
 
+        assert run_wf.get_node('ds_nonaggrDenoised_anat') is None
+        assert run_wf.get_node('denoise_aggr_MNI152NLin6Asym2') is None
         iterator = run_wf.get_node('template_iterator_wf.inputnode')
-        assert iterator.inputs.template == ['MNI152NLin2009cAsym']
-        assert [os.path.basename(f) for f in iterator.inputs.anat2std_xfm] == [
-            'sub-01_from-T1w_to-MNI152NLin2009cAsym_mode-image_xfm.h5',
-        ]
-        assert run_wf.get_node('tedana_std_wf') is not None
-        assert run_wf.get_node('ds_denoised_std') is not None
-        assert 'MNI152NLin2009cAsym' in run_wf.__desc__
+        assert iterator.inputs.template == ['MNI152NLin6Asym']
+        assert not run_wf.get_node('tedana_wf.inputnode').inputs.warnings
 
 
 def test_init_single_run_wf_native_space_only(monkeypatch):
@@ -205,7 +258,7 @@ def test_init_single_run_wf_native_space_only(monkeypatch):
         _set_output_spaces(None, monkeypatch)
         run_wf = init_single_run_wf(collect_bold_files('01')['bold'][0])
 
-        assert run_wf.get_node('tedana_wf.ds_denoised') is not None
+        assert run_wf.get_node('tedana_wf.ds_nonaggrDenoised') is not None
         assert run_wf.get_node('tedana_anat_wf') is None
         assert run_wf.get_node('tedana_std_wf') is None
 
@@ -215,9 +268,9 @@ def test_init_single_run_wf_missing_transform(monkeypatch):
     import pytest
 
     with mock_config():
-        _set_output_spaces('func MNI152NLin6Asym:res-2', monkeypatch)
+        _set_output_spaces('func MNI152NLin2009cSym:res-2', monkeypatch)
         bold_file = collect_bold_files('01')['bold'][0]
-        with pytest.raises(ValueError, match='anatomical-to-MNI152NLin6Asym transform'):
+        with pytest.raises(ValueError, match='anatomical-to-MNI152NLin2009cSym transform'):
             init_single_run_wf(bold_file)
 
 

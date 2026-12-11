@@ -39,9 +39,10 @@ def _write_skeleton(root):
 
     The run has three echoes in the native BOLD space (as written by fMRIPrep's
     ``--me-output-echos``), a brain mask and confounds, as well as the combined
-    series in MNI152NLin6Asym space. There is also a T1w reference with its brain mask,
-    the transform from the BOLD reference to the T1w space, and the transform from the
-    T1w space to MNI152NLin2009cAsym.
+    series and its brain mask in the T1w and MNI152NLin6Asym (res-2) spaces.
+    There is also a T1w reference with its brain mask, the transform from the BOLD
+    reference to the T1w space, and the transforms from the T1w space to
+    MNI152NLin2009cAsym and MNI152NLin6Asym.
     The BOLD series are tiny images: building the workflows reads their headers only.
     """
     import nibabel as nb
@@ -73,10 +74,12 @@ def _write_skeleton(root):
 
     mask.to_filename(func_dir / 'sub-01_task-rest_desc-brain_mask.nii.gz')
 
-    stem = 'sub-01_task-rest_space-MNI152NLin6Asym_res-2_desc-preproc_bold'
-    bold.to_filename(func_dir / f'{stem}.nii.gz')
-    mask.to_filename(func_dir / f'{stem.replace("desc-preproc_bold", "desc-brain_mask")}.nii.gz')
-    (func_dir / f'{stem}.json').write_text(json.dumps({'RepetitionTime': 2.0}))
+    for space in ('space-MNI152NLin6Asym_res-2', 'space-T1w'):
+        stem = f'sub-01_task-rest_{space}_desc-preproc_bold'
+        bold.to_filename(func_dir / f'{stem}.nii.gz')
+        mask.to_filename(func_dir / f'sub-01_task-rest_{space}_desc-brain_mask.nii.gz')
+        (func_dir / f'{stem}.json').write_text(json.dumps({'RepetitionTime': 2.0}))
+
     columns = ['trans_x', 'trans_y', 'trans_z', 'rot_x', 'rot_y', 'rot_z']
     rows = ['\t'.join(['0'] * len(columns))] * bold.shape[3]
     (func_dir / 'sub-01_task-rest_desc-confounds_timeseries.tsv').write_text(
@@ -94,7 +97,8 @@ def _write_skeleton(root):
     nb.Nifti1Image(np.ones((4, 4, 4), dtype=np.uint8), np.eye(4)).to_filename(
         anat_dir / 'sub-01_desc-brain_mask.nii.gz',
     )
-    (anat_dir / 'sub-01_from-T1w_to-MNI152NLin2009cAsym_mode-image_xfm.h5').touch()
+    for template in ('MNI152NLin2009cAsym', 'MNI152NLin6Asym'):
+        (anat_dir / f'sub-01_from-T1w_to-{template}_mode-image_xfm.h5').touch()
     return root
 
 

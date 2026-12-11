@@ -188,3 +188,76 @@ def test_copy_tedana_report(tmp_path):
         'report.txt',
         'tedana_report.html',
     ]
+
+
+def test_tedana_denoise(tmp_path):
+    """Denoising drops the non-steady-state volumes, and stays within the mask."""
+    import nibabel as nb
+    import numpy as np
+    import pandas as pd
+
+    from fmripost_tedana.interfaces.tedana import TedanaDenoise, denoise_timeseries
+
+    rng = np.random.default_rng(0)
+    n_vols, skip_vols = 40, 2
+    mixing = rng.standard_normal((n_vols, 3))
+    data = rng.standard_normal((2, 2, 2, n_vols + skip_vols)) + 100
+    mask = np.ones((2, 2, 2), dtype=np.uint8)
+    mask[0, 0, 0] = 0
+    nb.Nifti1Image(data, np.eye(4)).to_filename(tmp_path / 'bold.nii.gz')
+    nb.Nifti1Image(mask, np.eye(4)).to_filename(tmp_path / 'mask.nii.gz')
+    columns = ['ICA_00', 'ICA_01', 'ICA_02']
+    pd.DataFrame(mixing, columns=columns).to_csv(tmp_path / 'mixing.tsv', sep='\t', index=False)
+    # The metrics are not in the order of the mixing matrix
+    pd.DataFrame(
+        {'Component': columns[::-1], 'classification': ['rejected', 'accepted', 'rejected']},
+    ).to_csv(tmp_path / 'metrics.tsv', sep='\t', index=False)
+
+    result = TedanaDenoise(
+        method='aggr',
+        bold_file=str(tmp_path / 'bold.nii.gz'),
+        mask_file=str(tmp_path / 'mask.nii.gz'),
+        mixing=str(tmp_path / 'mixing.tsv'),
+        metrics=str(tmp_path / 'metrics.tsv'),
+        skip_vols=skip_vols,
+    ).run(cwd=tmp_path)
+
+    denoised = nb.load(result.outputs.denoised_file).get_fdata()
+    assert denoised.shape == (2, 2, 2, n_vols)
+    assert np.all(denoised[0, 0, 0] == 0)
+    expected = denoise_timeseries(
+        data[mask > 0][:, skip_vols:].T,
+        mixing,
+        rejected=np.array([True, False, True]),
+        accepted=np.array([False, True, False]),
+        method='aggr',
+    ).T
+    assert np.allclose(denoised[mask > 0], expected, atol=1e-4)
+
+
+def test_tedana_denoise_volume_mismatch(tmp_path):
+    import nibabel as nb
+    import numpy as np
+    import pandas as pd
+    import pytest
+
+    from fmripost_tedana.interfaces.tedana import TedanaDenoise
+
+    nb.Nifti1Image(np.ones((2, 2, 2, 5)), np.eye(4)).to_filename(tmp_path / 'bold.nii.gz')
+    nb.Nifti1Image(np.ones((2, 2, 2), dtype=np.uint8), np.eye(4)).to_filename(
+        tmp_path / 'mask.nii.gz',
+    )
+    pd.DataFrame({'ICA_00': np.arange(4.0)}).to_csv(tmp_path / 'mixing.tsv', sep='\t', index=False)
+    pd.DataFrame({'Component': ['ICA_00'], 'classification': ['rejected']}).to_csv(
+        tmp_path / 'metrics.tsv',
+        sep='\t',
+        index=False,
+    )
+    with pytest.raises(ValueError, match='5 volumes after the 0 non-steady-state'):
+        TedanaDenoise(
+            method='nonaggr',
+            bold_file=str(tmp_path / 'bold.nii.gz'),
+            mask_file=str(tmp_path / 'mask.nii.gz'),
+            mixing=str(tmp_path / 'mixing.tsv'),
+            metrics=str(tmp_path / 'metrics.tsv'),
+        ).run(cwd=tmp_path)

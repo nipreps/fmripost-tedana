@@ -17,7 +17,8 @@ sections:
   - bids: {datatype: figures, desc: carpetDenoised, suffix: bold}
     caption: |
       Carpet plot of the optimally combined data, after the components that tedana
-      rejected were removed.
+      rejected were removed, as tedana denoises them (non-aggressively, or with --tedort,
+      orthogonalized).
     subtitle: Denoised data
   - bids: {datatype: figures, desc: carpetAccepted, suffix: bold}
     caption: Carpet plot of the signal of the components that tedana accepted.

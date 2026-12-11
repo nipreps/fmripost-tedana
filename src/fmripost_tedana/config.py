@@ -603,9 +603,16 @@ class workflow(_Config):
     maxrestart = 10
     """Maximum number of attempts of tedana's ICA."""
     tedort = False
-    """Orthogonalize rejected components w.r.t. accepted components before denoising."""
+    """Orthogonalize rejected components w.r.t. accepted components before denoising.
+    Without :py:attr:`denoise_method`, denoise with ``orthaggr``."""
+    denoise_method = None
+    """How the rejected ICA components are removed (``aggr``, ``nonaggr`` and/or
+    ``orthaggr``). By default, ``orthaggr`` with :py:attr:`tedort`, else ``nonaggr``."""
     gscontrol = None
     """Additional denoising of spatially diffuse noise by tedana (``mir`` and/or ``gsr``)."""
+    force_resample = False
+    """Denoise tedana's optimally combined data, resampled to each target space, instead of
+    fMRIPrep's preprocessed data in that space."""
     png_cmap = 'coolwarm'
     """Colormap for the figures of tedana's report."""
 

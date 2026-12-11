@@ -584,7 +584,7 @@ def collect_anatomical(
     >>> anat = collect_anatomical(
     ...     root,
     ...     {'subject': '01', 'session': None},
-    ...     ['MNI152NLin2009cAsym', 'MNI152NLin6Asym'],
+    ...     ['MNI152NLin2009cAsym', 'MNI152NLin2009cSym'],
     ...     anat_suffix='T1w',
     ... )
     >>> Path(anat['anat_preproc']).name
@@ -631,6 +631,169 @@ def collect_anatomical(
         _get({**xfm_query, 'to': space.replace(':cohort-', '+')}) for space in std_spaces
     ]
     return anat
+
+
+def collect_target_bold(
+    derivatives_dataset: Path | BIDSLayout,
+    entities: dict,
+    space: str,
+    res: str | None = None,
+) -> dict | None:
+    """Collect fMRIPrep's preprocessed BOLD series of a run in a target space, and its mask.
+
+    These are the optimally combined echoes, resampled by fMRIPrep, which fMRIPost-tedana
+    denoises with tedana's ICA components.
+
+    Parameters
+    ----------
+    derivatives_dataset : Path | BIDSLayout
+        Path to the fMRIPrep derivatives dataset of the echoes or a BIDSLayout of it.
+    entities : dict
+        Entities of the run (see :func:`run_entities`).
+    space : str
+        The ``space`` entity (e.g., ``T1w`` or ``MNI152NLin2009cAsym``).
+    res : str | None
+        The ``res`` entity, or None for none.
+
+    Returns
+    -------
+    dict | None
+        ``bold`` and ``mask`` files, or None if either is not found (or not unique).
+
+    Examples
+    --------
+    >>> from fmripost_tedana.utils.docs import _write_skeleton
+    >>> from tempfile import mkdtemp
+    >>> root = _write_skeleton(mkdtemp())
+    >>> entities = run_entities('sub-01/func/sub-01_task-rest_bold.nii.gz')
+    >>> found = collect_target_bold(root, entities, 'MNI152NLin6Asym', '2')
+    >>> {key: Path(value).name for key, value in found.items()}  # doctest: +NORMALIZE_WHITESPACE
+    {'bold': 'sub-01_task-rest_space-MNI152NLin6Asym_res-2_desc-preproc_bold.nii.gz',
+     'mask': 'sub-01_task-rest_space-MNI152NLin6Asym_res-2_desc-brain_mask.nii.gz'}
+    >>> collect_target_bold(root, entities, 'MNI152NLin6Asym', '1') is None
+    True
+    """
+    layout = derivatives_dataset
+    if not isinstance(layout, BIDSLayout):
+        layout = BIDSLayout(layout, config=['bids', 'derivatives'], validate=False)
+
+    query = {
+        **entities,
+        'datatype': 'func',
+        'echo': None,
+        'part': ['mag', None],
+        'space': space,
+        'res': res,
+        'extension': ['.nii.gz', '.nii'],
+    }
+    bold = layout.get(return_type='filename', desc='preproc', suffix='bold', **query)
+    mask = layout.get(return_type='filename', desc='brain', suffix='mask', **query)
+    if len(bold) != 1 or len(mask) != 1:
+        return None
+
+    return {'bold': bold[0], 'mask': mask[0]}
+
+
+def fmriprep_combination_warnings(
+    derivatives_root: Path | str,
+    subject: str,
+    *,
+    fittype: str,
+    combmode: str,
+    gscontrol: list[str] | None = None,
+) -> list[str]:
+    r"""Compare fMRIPrep's T2* fit and echo combination with tedana's.
+
+    fMRIPrep combines the echoes with tedana's ``t2smap``: a T2*-weighted average, with
+    T2* fit with its ``--me-t2s-fit-method`` (recorded in its configuration file,
+    ``sub-<label>/log/<run>/fmriprep.toml``). When fMRIPrep's preprocessed data in a target
+    space are denoised with tedana's ICA components, these should match tedana's settings,
+    or the components were estimated from data combined differently.
+
+    Parameters
+    ----------
+    derivatives_root : Path | str
+        Root of the fMRIPrep derivatives dataset.
+    subject : str
+        Subject label.
+    fittype, combmode, gscontrol
+        tedana's settings.
+
+    Returns
+    -------
+    list[str]
+        A description of each difference, or of what could not be checked.
+
+    Examples
+    --------
+    >>> from tempfile import mkdtemp
+    >>> root = Path(mkdtemp())
+    >>> fmriprep_combination_warnings(root, '01', fittype='curvefit', combmode='t2s')
+    ["fMRIPrep's configuration file (sub-01/log/*/fmriprep.toml) was not found, ..."]
+    >>> log_dir = root / 'sub-01' / 'log' / '20240101-000000_abc'
+    >>> log_dir.mkdir(parents=True)
+    >>> _ = (log_dir / 'fmriprep.toml').write_text(
+    ...     '[workflow]\nme_t2s_fit_method = "curvefit"\n'
+    ... )
+    >>> fmriprep_combination_warnings(root, '01', fittype='curvefit', combmode='t2s')
+    []
+    >>> for warning in fmriprep_combination_warnings(
+    ...     root,
+    ...     '01',
+    ...     fittype='loglin',
+    ...     combmode='paid',
+    ...     gscontrol=['gsr'],
+    ... ):
+    ...     print(warning.split(',')[0].split(' (')[0])
+    fMRIPrep fit T2* with "curvefit"
+    fMRIPrep combined the echoes with a T2*-weighted average
+    tedana removed the global signal from the optimally combined data before its ICA
+    """
+    import tomllib
+
+    config_files = sorted(Path(derivatives_root).glob(f'sub-{subject}/log/*/fmriprep.toml'))
+    fit_methods = set()
+    for config_file in config_files:
+        with open(config_file, 'rb') as f:
+            fmriprep_config = tomllib.load(f)
+
+        fit_methods.add(fmriprep_config.get('workflow', {}).get('me_t2s_fit_method'))
+
+    consequence = (
+        "so the denoised data in the target spaces, which are fMRIPrep's, may not match "
+        'the data that the ICA components were estimated from '
+        '(see --force-resample)'
+    )
+    warnings = []
+    if not config_files:
+        warnings.append(
+            f"fMRIPrep's configuration file (sub-{subject}/log/*/fmriprep.toml) was not found, "
+            'so whether fMRIPrep fit T2* as tedana did could not be checked'
+        )
+    elif None in fit_methods or len(fit_methods) > 1:
+        warnings.append(
+            "fMRIPrep's T2* fit method could not be determined from its configuration files, "
+            'so whether fMRIPrep fit T2* as tedana did could not be checked'
+        )
+    elif fittype not in fit_methods:
+        warnings.append(
+            f'fMRIPrep fit T2* with "{fit_methods.pop()}", but tedana with "{fittype}" '
+            f'(--fittype), {consequence}'
+        )
+
+    if combmode != 't2s':
+        warnings.append(
+            'fMRIPrep combined the echoes with a T2*-weighted average, but tedana with '
+            f'"{combmode}" (--combmode), {consequence}'
+        )
+
+    if gscontrol and 'gsr' in gscontrol:
+        warnings.append(
+            'tedana removed the global signal from the optimally combined data before its ICA '
+            f'(--gscontrol gsr), but fMRIPrep did not, {consequence}'
+        )
+
+    return warnings
 
 
 def write_bidsignore(deriv_dir):

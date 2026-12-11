@@ -36,7 +36,6 @@ from fmripost_tedana import config
 #: The BOLD series, the T2* and S0 maps are also resampled to the other output spaces.
 NATIVE_DERIVATIVES = (
     ('optcom', {'desc': 'optcom', 'suffix': 'bold', 'compress': True}),
-    ('denoised', {'desc': 'denoised', 'suffix': 'bold', 'compress': True}),
     ('t2star', {'suffix': 'T2starmap', 'compress': True}),
     ('s0', {'suffix': 'S0map', 'compress': True}),
     ('adaptive_mask', {'desc': 'adaptiveGoodSignal', 'suffix': 'mask', 'compress': True}),
@@ -48,6 +47,26 @@ TABULAR_DERIVATIVES = (
     ('metrics', {'desc': 'tedana', 'suffix': 'metrics', 'extension': '.tsv'}),
     ('metrics_json', {'desc': 'tedana', 'suffix': 'metrics', 'extension': '.json'}),
 )
+
+
+def denoising_methods() -> list[str]:
+    """The denoising methods of ``--denoising-method``, or their default."""
+    if config.workflow.denoise_method:
+        return list(config.workflow.denoise_method)
+
+    return ['orthaggr' if config.workflow.tedort else 'nonaggr']
+
+
+def denoised_outputs() -> tuple:
+    """The denoised BOLD series, as (output of :func:`init_tedana_wf`, entities).
+
+    The series of each method of ``--denoising-method`` is named as fMRIPost-AROMA's,
+    e.g., ``desc-nonaggrDenoised_bold``.
+    """
+    return tuple(
+        (f'{method}Denoised', {'desc': f'{method}Denoised', 'suffix': 'bold', 'compress': True})
+        for method in denoising_methods()
+    )
 
 
 def init_tedana_wf(
@@ -93,7 +112,7 @@ def init_tedana_wf(
     mem_gb : :obj:`float`
         Memory that tedana is expected to need, in GB.
     native_outputs : :obj:`bool`
-        Whether to write tedana's images in the native BOLD space.
+        Whether to write tedana's images, and the denoised series, in the native BOLD space.
         Its tables (the ICA mixing matrix and the component metrics) are always written.
     name : :obj:`str`
         Name of the workflow.
@@ -104,15 +123,18 @@ def init_tedana_wf(
         Preprocessed BOLD series of each echo, in the native BOLD space, ordered by echo.
     bold_mask
         Brain mask in the space of ``echo_files``.
+    warnings
+        Warnings about the run, shown in the summary of the visual report.
 
     Outputs
     -------
     optcom
         The optimally combined BOLD series.
-    denoised
-        The denoised, optimally combined BOLD series.
     t2star, s0
         The T2* and S0 maps.
+    ica_mixing, metrics
+        The ICA mixing matrix, and the metrics and classification of the components,
+        to denoise the data in other spaces.
     """
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
     from tedana import __version__ as tedana_version
@@ -121,6 +143,7 @@ def init_tedana_wf(
     from fmripost_tedana.interfaces.tedana import (
         CopyTedanaReport,
         Tedana,
+        TedanaDenoise,
         TedanaMethods,
         TedanaSummary,
     )
@@ -154,8 +177,8 @@ The optimally combined data were decomposed with a principal component analysis 
 for which {tedpca_desc}, then with an independent component analysis (ICA) \
 (random seed: {seed}).
 The ICA components were classified as BOLD-like or noise with the "{config.workflow.tree}" \
-decision tree, based on the TE-dependence of their signal, and the rejected components were \
-regressed out of the optimally combined data.
+decision tree, based on the TE-dependence of their signal.
+{_denoising_desc()}\
 The ICA ran for at most {config.workflow.maxit} iterations, and was restarted with a new \
 seed at most {config.workflow.maxrestart} times if it did not converge or if no component \
 was classified as BOLD-like.
@@ -165,11 +188,11 @@ are in the run's section of this report.
 """
 
     inputnode = pe.Node(
-        niu.IdentityInterface(fields=['echo_files', 'bold_mask']),
+        niu.IdentityInterface(fields=['echo_files', 'bold_mask', 'warnings']),
         name='inputnode',
     )
     outputnode = pe.Node(
-        niu.IdentityInterface(fields=['optcom', 'denoised', 't2star', 's0']),
+        niu.IdentityInterface(fields=['optcom', 't2star', 's0', 'ica_mixing', 'metrics']),
         name='outputnode',
     )
 
@@ -204,9 +227,10 @@ are in the run's section of this report.
         ]),
         (tedana, outputnode, [
             ('optcom', 'optcom'),
-            ('denoised', 'denoised'),
             ('t2star', 't2star'),
             ('s0', 's0'),
+            ('ica_mixing', 'ica_mixing'),
+            ('metrics', 'metrics'),
         ]),
     ])  # fmt:skip
 
@@ -226,6 +250,34 @@ are in the run's section of this report.
         )
         workflow.connect([(tedana, ds_output, [(output, 'in_file')])])
 
+    # The rejected components are removed from the optimally combined data with each
+    # method, in the native BOLD space (other spaces are denoised in their own workflows)
+    methods = zip(denoising_methods(), denoised_outputs(), strict=True) if native_outputs else ()
+    for method, (output, entities) in methods:
+        denoise = pe.Node(
+            TedanaDenoise(method=method),
+            name=f'denoise_{method}',
+            mem_gb=mem_gb,
+        )
+        ds_denoised = pe.Node(
+            DerivativesDataSink(
+                base_directory=config.execution.output_dir,
+                source_file=bold_file,
+                **entities,
+            ),
+            name=f'ds_{output}',
+            run_without_submitting=True,
+        )
+        workflow.connect([
+            (tedana, denoise, [
+                ('optcom', 'bold_file'),
+                ('adaptive_mask', 'mask_file'),
+                ('ica_mixing', 'mixing'),
+                ('metrics', 'metrics'),
+            ]),
+            (denoise, ds_denoised, [('denoised_file', 'in_file')]),
+        ])  # fmt:skip
+
     # tedana's own report, with its figures and its description of the methods
     copy_report = pe.Node(
         CopyTedanaReport(
@@ -242,6 +294,7 @@ are in the run's section of this report.
         name='summary',
     )
     workflow.connect([
+        (inputnode, summary, [('warnings', 'warnings')]),
         (tedana, summary, [('metrics', 'metrics')]),
         (copy_report, summary, [('report_link', 'report_link')]),
     ])  # fmt:skip
@@ -292,6 +345,35 @@ are in the run's section of this report.
     return workflow
 
 
+def _denoising_desc():
+    """Describe the denoising methods, for the boilerplate."""
+    descs = {
+        'aggr': (
+            'the rejected components were regressed out of the optimally combined data '
+            '("aggressive" denoising)'
+        ),
+        'nonaggr': (
+            'all of the components were fit to the optimally combined data, and the fit of '
+            'the rejected components was subtracted, so that the variance they share with the '
+            'accepted components was kept ("non-aggressive" denoising)'
+        ),
+        'orthaggr': (
+            'the part of the rejected components orthogonal to the accepted components was '
+            'regressed out of the optimally combined data ("orthogonalized aggressive" '
+            'denoising)'
+        ),
+    }
+    methods = [descs[method] for method in denoising_methods()]
+    if len(methods) == 1:
+        return f'To denoise the data, {methods[0]}.\n'
+
+    return (
+        'The data were denoised with each of these methods, in separate outputs: '
+        + '; '.join(f'({i}) {desc}' for i, desc in enumerate(methods, start=1))
+        + '.\n'
+    )
+
+
 def _options_desc():
     """Describe tedana's options that are off by default, for the boilerplate."""
     options = []
@@ -308,8 +390,8 @@ def _options_desc():
 
     if config.workflow.tedort:
         options.append(
-            'The rejected components were orthogonalized with respect to the accepted '
-            'components before denoising.'
+            "In *tedana*'s own outputs and report, the rejected components were orthogonalized "
+            'with respect to the accepted components before denoising.'
         )
 
     return ''.join(f'{option}\n' for option in options)

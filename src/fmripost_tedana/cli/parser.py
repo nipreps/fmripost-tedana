@@ -379,10 +379,11 @@ def _build_parser(**kwargs):
         nargs='*',
         action=OutputReferencesAction,
         help="""\
-Spaces to resample tedana's outputs to. tedana denoises the data in the native \
-BOLD space (``func``), and its outputs are written there by default. \
-``T1w`` (or ``anat``) resamples them to the anatomical space, at the resolution \
-of the BOLD data, and standard spaces may be specified by the form \
+Spaces to write the denoised data and tedana's maps in. \
+tedana runs in the native BOLD space (``func``), and its outputs are written there \
+by default. In the anatomical space (``T1w`` or ``anat``) and standard spaces, fMRIPrep's \
+preprocessed data in that space are denoised with tedana's ICA components, as in \
+fMRIPost-AROMA (see --force-resample). Standard spaces may be specified by the form \
 ``<SPACE>[:cohort-<label>][:res-<resolution>][...]``, where ``<SPACE>`` is \
 a keyword designating a spatial reference, and may be followed by optional, \
 colon-separated parameters. \
@@ -390,6 +391,17 @@ The transforms to these spaces are read from the fMRIPrep derivatives. \
 For further details, please check out \
 https://fmriprep.readthedocs.io/en/%s/spaces.html"""
         % (currentv.base_version if is_release else 'latest'),
+    )
+    g_conf.add_argument(
+        '--force-resample',
+        action='store_true',
+        default=False,
+        help=(
+            "Resample tedana's optimally combined data to each target space of "
+            "--output-spaces, and denoise them there, instead of denoising fMRIPrep's "
+            'preprocessed data in that space. Without this option, the target spaces '
+            "that lack fMRIPrep's data are resampled."
+        ),
     )
     g_conf.add_argument(
         '--dummy-scans',
@@ -495,10 +507,31 @@ https://fmriprep.readthedocs.io/en/%s/spaces.html"""
         ),
     )
     g_tedana.add_argument(
+        '--denoising-method',
+        action='store',
+        nargs='+',
+        choices=['aggr', 'nonaggr', 'orthaggr'],
+        default=None,
+        dest='denoise_method',
+        help=(
+            'How the rejected ICA components are removed from the optimally combined data. '
+            'A denoised series is written for each method given. '
+            '"nonaggr" (the default) fits all of the components and subtracts the fit of the '
+            'rejected ones, as tedana does; "aggr" regresses out the rejected components, '
+            'with the variance they share with the accepted ones; "orthaggr" regresses out '
+            'the part of the rejected components orthogonal to the accepted ones, '
+            'as tedana does with --tedort.'
+        ),
+    )
+    g_tedana.add_argument(
         '--tedort',
         action='store_true',
         default=False,
-        help='Orthogonalize rejected components w.r.t. accepted components prior to denoising.',
+        help=(
+            'Orthogonalize rejected components w.r.t. accepted components prior to denoising, '
+            "in tedana's own outputs and report. "
+            'Without --denoising-method, the denoised series is the "orthaggr" one.'
+        ),
     )
     g_tedana.add_argument(
         '--gscontrol',

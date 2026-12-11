@@ -322,6 +322,7 @@ def init_single_run_wf(bold_file):
         collect_derivatives,
         collect_echoes,
         drop_echo,
+        fmriprep_combination_warnings,
         get_echo_times,
         run_entities,
     )
@@ -455,26 +456,59 @@ def init_single_run_wf(bold_file):
     tedana_wf.inputs.inputnode.bold_mask = functional_cache['bold_mask_native']
     workflow.add_nodes([tedana_wf])
 
-    if output_spaces['anat'] or output_spaces['std']:
-        init_resampling(
-            workflow,
-            tedana_wf,
-            functional_cache=functional_cache,
-            output_spaces=output_spaces,
-            name_source=name_source,
-            echo_file=echo_files[0],
+    if not (output_spaces['anat'] or output_spaces['std']):
+        return workflow
+
+    target_bold = _collect_target_bold(
+        derivatives_dataset,
+        entities,
+        functional_cache,
+        output_spaces,
+    )
+    if target_bold:
+        root = getattr(derivatives_dataset, 'root', derivatives_dataset)
+        warnings = fmriprep_combination_warnings(
+            root,
+            entities['subject'],
+            fittype=config.workflow.fittype,
+            combmode=config.workflow.combmode,
+            gscontrol=config.workflow.gscontrol,
+        )
+        for warning in warnings:
+            config.loggers.workflow.warning(f'{os.path.basename(name_source)}: {warning}.')
+
+        tedana_wf.inputs.inputnode.warnings = [f'{warning}.' for warning in warnings]
+
+    from_fmriprep, resampled = init_resampling(
+        workflow,
+        tedana_wf,
+        functional_cache=functional_cache,
+        output_spaces=output_spaces,
+        target_bold=target_bold,
+        name_source=name_source,
+        echo_file=echo_files[0],
+        skip_vols=skip_vols,
+    )
+    transforms_desc = "*fMRIPrep*'s coregistration transform"
+    if output_spaces['std']:
+        transforms_desc += ' and its spatial normalization transforms'
+
+    # After tedana's description, which is in the description of its workflow
+    workflow.__postdesc__ = ''
+    if from_fmriprep:
+        workflow.__postdesc__ += (
+            f"In {_join(from_fmriprep)}, *fMRIPrep*'s preprocessed BOLD series was denoised "
+            "with *tedana*'s ICA components, with the same methods, as in *fMRIPost-AROMA*, "
+            "and *tedana*'s T2* and S0 maps were resampled to its grid with "
+            f'{transforms_desc}.\n'
         )
 
-    resampled_to = list(output_spaces['std'])
-    if output_spaces['anat']:
-        resampled_to.insert(0, 'the anatomical space')
-
-    if resampled_to:
-        workflow.__desc__ = (
-            "*tedana*'s optimally combined and denoised BOLD series, and its T2* and S0 maps, "
-            f'were resampled from the native BOLD space to {_join(resampled_to)} in a single '
-            "interpolation step, with *fMRIPrep*'s coregistration transform"
-            f'{" and its spatial normalization transforms" if output_spaces["std"] else ""}.\n'
+    if resampled:
+        workflow.__postdesc__ += (
+            f"In {_join(resampled)}, *tedana*'s optimally combined BOLD series, and its T2* "
+            'and S0 maps, were resampled from the native BOLD space in a single interpolation '
+            f'step, with {transforms_desc}, and the resampled series was denoised with the same '
+            'methods.\n'
         )
 
     return workflow
@@ -622,68 +656,236 @@ def check_resampling_inputs(functional_cache: dict, output_spaces: dict) -> None
         raise ValueError(f'Not found for the output spaces: {", ".join(missing)}.')
 
 
+def _std_references():
+    """The requested volumetric standard spaces, with their specs (e.g., resolution)."""
+    spaces = config.workflow.spaces
+    requested = spaces.cached if spaces.is_cached() else spaces
+    return [ref for ref in requested.references if ref.standard and ref.dim == 3]
+
+
+def _collect_target_bold(derivatives_dataset, entities, functional_cache, output_spaces):
+    """Collect fMRIPrep's preprocessed BOLD series in the target spaces, to denoise them.
+
+    Returns a dictionary with the ``anat`` key for the anatomical space, and
+    ``(template, res)`` keys for standard spaces, of the spaces whose series and brain mask
+    were found. Templates with cohorts are always resampled.
+    """
+    from bids.layout import parse_file_entities
+
+    from fmripost_tedana.utils.bids import collect_target_bold
+
+    found = {}
+    if config.workflow.force_resample:
+        return found
+
+    if output_spaces['anat']:
+        anat_space = parse_file_entities(functional_cache['anat_preproc'])['suffix']
+        found['anat'] = collect_target_bold(derivatives_dataset, entities, anat_space)
+
+    for ref in _std_references():
+        if 'cohort' in ref.spec:
+            continue
+
+        key = (ref.space, _res_entity(ref.spec.get('res')))
+        found[key] = collect_target_bold(derivatives_dataset, entities, *key)
+
+    return {key: value for key, value in found.items() if value}
+
+
 def init_resampling(
     workflow,
     tedana_wf,
     *,
     functional_cache,
     output_spaces,
+    target_bold,
     name_source,
     echo_file,
+    skip_vols,
 ):
-    """Resample tedana's outputs to the anatomical and standard output spaces."""
+    """Denoise the data in the anatomical and standard output spaces.
+
+    In the target spaces of ``target_bold``, fMRIPrep's preprocessed BOLD series is denoised
+    with tedana's ICA components, as fMRIPost-AROMA does. In the others, tedana's optimally
+    combined series is resampled to the target space, and denoised there.
+    In both, tedana's T2* and S0 maps are resampled.
+
+    Returns
+    -------
+    from_fmriprep, resampled : :obj:`list` of :obj:`str`
+        The target spaces of each kind, for the boilerplate.
+    """
     from bids.layout import parse_file_entities
     from fmriprep.utils.misc import estimate_bold_mem_usage
+    from niworkflows.interfaces.fixes import FixHeaderApplyTransforms as ApplyTransforms
     from smriprep.workflows.outputs import init_template_iterator_wf
 
     from fmripost_tedana.interfaces.bids import DerivativesDataSink
-    from fmripost_tedana.workflows.resampling import (
-        RESAMPLED_MAPS,
-        RESAMPLED_SERIES,
-        init_tedana_resample_wf,
+    from fmripost_tedana.interfaces.tedana import TedanaDenoise
+    from fmripost_tedana.workflows.resampling import RESAMPLED_MAPS, init_tedana_resample_wf
+    from fmripost_tedana.workflows.tedana import (
+        NATIVE_DERIVATIVES,
+        denoised_outputs,
+        denoising_methods,
     )
-    from fmripost_tedana.workflows.tedana import NATIVE_DERIVATIVES
 
     metadata = config.execution.layout.get_metadata(echo_file)
     mem_gb = estimate_bold_mem_usage(echo_file)[1]
-    # The resampled outputs are named as tedana's, and the brain mask as fMRIPrep's
+    methods = list(zip(denoising_methods(), denoised_outputs(), strict=True))
+    # The outputs are named as tedana's, and the brain mask as fMRIPrep's
     entities = {
         **dict(NATIVE_DERIVATIVES),
+        **dict(denoised_outputs()),
         'bold_mask': {'desc': 'brain', 'suffix': 'mask', 'compress': True},
     }
 
-    def _connect(resample_wf, *, target, space=None):
+    def _sink(output, *, target, space=None, res=None):
+        ds_output = pe.Node(
+            DerivativesDataSink(
+                base_directory=config.execution.output_dir,
+                source_file=name_source,
+                **entities[output],
+                **({'space': space} if space else {}),
+                **({'res': res} if res else {}),
+            ),
+            name=f'ds_{output}_{target}',
+            run_without_submitting=True,
+        )
+        if target == 'std':
+            workflow.connect([
+                (template_iterator_wf, ds_output, [
+                    ('outputnode.space', 'space'),
+                    (('outputnode.resolution', _res_entity), 'res'),
+                ]),
+            ])  # fmt:skip
+
+        return ds_output
+
+    def _denoise(target, **inputs):
+        """Denoise data in a target space with each method, and write them."""
+        nodes = {}
+        for method, (output, _) in methods:
+            denoise = pe.Node(
+                TedanaDenoise(method=method, **inputs),
+                name=f'denoise_{method}_{target}',
+                mem_gb=mem_gb['resampled'],
+            )
+            workflow.connect([
+                (tedana_wf, denoise, [
+                    ('outputnode.ica_mixing', 'mixing'),
+                    ('outputnode.metrics', 'metrics'),
+                ]),
+            ])  # fmt:skip
+            nodes[output] = denoise
+
+        return nodes
+
+    boldref2anat = functional_cache['boldref2anat']
+    anat2std = dict(
+        zip(
+            output_spaces['std'],
+            functional_cache.get('anat2outputspaces_xfm') or [None] * len(output_spaces['std']),
+            strict=True,
+        ),
+    )
+    anat_space = None
+    if output_spaces['anat']:
+        anat_space = parse_file_entities(functional_cache['anat_preproc'])['suffix']
+
+    # fMRIPrep's preprocessed data in the target spaces, denoised with tedana's components
+    from_fmriprep = []
+    targets = []
+    if output_spaces['anat'] and 'anat' in target_bold:
+        targets.append(('anat', target_bold['anat'], [boldref2anat], anat_space, None))
+
+    # A template is taken from fMRIPrep only if all of its resolutions are there
+    std_refs = _std_references()
+    derived_templates = [
+        template
+        for template in output_spaces['std']
+        if all(
+            (ref.space, _res_entity(ref.spec.get('res'))) in target_bold
+            for ref in std_refs
+            if ref.fullname == template
+        )
+    ]
+    for ref in std_refs:
+        if ref.fullname in derived_templates:
+            res = _res_entity(ref.spec.get('res'))
+            targets.append(
+                (
+                    f'{ref.space}{res or ""}'.replace('-', ''),
+                    target_bold[(ref.space, res)],
+                    [anat2std[ref.fullname], boldref2anat],
+                    ref.space,
+                    res,
+                ),
+            )
+
+    for target, found, transforms, space, res in targets:
+        from_fmriprep.append(space if target != 'anat' else 'the anatomical space')
+        for output, denoise in _denoise(
+            target,
+            bold_file=found['bold'],
+            mask_file=found['mask'],
+            skip_vols=skip_vols,
+        ).items():
+            ds_denoised = _sink(output, target=target, space=space, res=res)
+            workflow.connect([(denoise, ds_denoised, [('denoised_file', 'in_file')])])
+
+        # tedana's maps, on the grid of fMRIPrep's data (ANTs takes target-to-source order)
+        for image in ('t2star', 's0'):
+            resample = pe.Node(
+                ApplyTransforms(
+                    dimension=3,
+                    default_value=0,
+                    float=True,
+                    interpolation=RESAMPLED_MAPS[image],
+                    reference_image=found['mask'],
+                    transforms=transforms,
+                ),
+                name=f'resample_{image}_{target}',
+                mem_gb=1,
+            )
+            ds_image = _sink(image, target=target, space=space, res=res)
+            workflow.connect([
+                (tedana_wf, resample, [(f'outputnode.{image}', 'input_image')]),
+                (resample, ds_image, [('output_image', 'in_file')]),
+            ])  # fmt:skip
+
+        # fMRIPrep's brain mask, which the denoised data are limited to
+        ds_mask = _sink('bold_mask', target=target, space=space, res=res)
+        ds_mask.inputs.in_file = found['mask']
+        workflow.add_nodes([ds_mask])
+
+    # Elsewhere, tedana's optimally combined data, resampled and denoised in the target space
+    resampled = []
+
+    def _resample(resample_wf, *, target, space=None):
+        resample_wf.inputs.inputnode.bold_mask = functional_cache['bold_mask_native']
+        resample_wf.inputs.inputnode.boldref2anat_xfm = boldref2anat
         workflow.connect([
             (tedana_wf, resample_wf, [
-                ('outputnode.optcom', 'inputnode.optcom'),
-                ('outputnode.denoised', 'inputnode.denoised'),
-                ('outputnode.t2star', 'inputnode.t2star'),
-                ('outputnode.s0', 'inputnode.s0'),
+                (f'outputnode.{output}', f'inputnode.{output}')
+                for output in ('optcom', 't2star', 's0')
             ]),
         ])  # fmt:skip
-        resample_wf.inputs.inputnode.bold_mask = functional_cache['bold_mask_native']
-        resample_wf.inputs.inputnode.boldref2anat_xfm = functional_cache['boldref2anat']
-        for output in (*RESAMPLED_SERIES, *RESAMPLED_MAPS):
-            ds_output = pe.Node(
-                DerivativesDataSink(
-                    base_directory=config.execution.output_dir,
-                    source_file=name_source,
-                    **entities[output],
-                    **({'space': space} if space else {}),
-                ),
-                name=f'ds_{output}_{target}',
-                run_without_submitting=True,
-            )
+        for output in ('optcom', *RESAMPLED_MAPS):
+            ds_output = _sink(output, target=target, space=space)
             workflow.connect([(resample_wf, ds_output, [(f'outputnode.{output}', 'in_file')])])
-            if target == 'std':
-                workflow.connect([
-                    (template_iterator_wf, ds_output, [
-                        ('outputnode.space', 'space'),
-                        (('outputnode.resolution', _res_entity), 'res'),
-                    ]),
-                ])  # fmt:skip
 
-    if output_spaces['anat']:
+        for output, denoise in _denoise(target).items():
+            ds_denoised = _sink(output, target=target, space=space)
+            workflow.connect([
+                (resample_wf, denoise, [
+                    ('outputnode.optcom', 'bold_file'),
+                    ('outputnode.bold_mask', 'mask_file'),
+                ]),
+                (denoise, ds_denoised, [('denoised_file', 'in_file')]),
+            ])  # fmt:skip
+
+    if output_spaces['anat'] and 'anat' not in target_bold:
+        resampled.append('the anatomical space')
         anat_wf = init_tedana_resample_wf(
             metadata=metadata,
             mem_gb=mem_gb,
@@ -694,17 +896,20 @@ def init_resampling(
         anat_wf.inputs.inputnode.resolution = 'native'
         anat_wf.inputs.inputnode.target_ref_file = functional_cache['anat_preproc']
         anat_wf.inputs.inputnode.target_mask = functional_cache['anat_mask']
-        anat_space = parse_file_entities(functional_cache['anat_preproc'])['suffix']
-        _connect(anat_wf, target='anat', space=anat_space)
+        _resample(anat_wf, target='anat', space=anat_space)
 
-    if output_spaces['std']:
+    resampled_templates = [
+        template for template in output_spaces['std'] if template not in derived_templates
+    ]
+    if resampled_templates:
+        resampled += resampled_templates
         template_iterator_wf = init_template_iterator_wf(
             spaces=config.workflow.spaces,
             sloppy=config.execution.sloppy,
         )
-        template_iterator_wf.inputs.inputnode.template = output_spaces['std']
-        template_iterator_wf.inputs.inputnode.anat2std_xfm = functional_cache[
-            'anat2outputspaces_xfm'
+        template_iterator_wf.inputs.inputnode.template = resampled_templates
+        template_iterator_wf.inputs.inputnode.anat2std_xfm = [
+            anat2std[template] for template in resampled_templates
         ]
         std_wf = init_tedana_resample_wf(
             metadata=metadata,
@@ -720,7 +925,9 @@ def init_resampling(
                 ('outputnode.resolution', 'inputnode.resolution'),
             ]),
         ])  # fmt:skip
-        _connect(std_wf, target='std')
+        _resample(std_wf, target='std')
+
+    return from_fmriprep, resampled
 
 
 def _res_entity(resolution):

@@ -235,6 +235,7 @@ class _TedanaSummaryInputSpec(BaseInterfaceInputSpec):
     report_link = traits.Str(
         desc="Path of tedana's own HTML report, relative to the visual report",
     )
+    warnings = traits.List(traits.Str, desc='Warnings about the run, shown in the summary')
 
 
 class TedanaSummary(SummaryInterface):
@@ -262,6 +263,12 @@ class TedanaSummary(SummaryInterface):
             report_link = (
                 f'\n\t\t\t<li><a href="{html.escape(self.inputs.report_link)}" '
                 'target="_blank">tedana\'s report</a>, with the figures of each component</li>'
+            )
+
+        if isdefined(self.inputs.warnings):
+            report_link += ''.join(
+                f'\n\t\t\t<li class="text-warning">Warning: {html.escape(warning)}</li>'
+                for warning in self.inputs.warnings
             )
 
         echo_times = ', '.join(f'{te * 1000:.4g}' for te in self.inputs.echo_times)
@@ -362,3 +369,174 @@ class CopyTedanaReport(SimpleInterface):
             report_dir.relative_to(self.inputs.output_dir) / 'tedana_report.html'
         ).as_posix()
         return runtime
+
+
+#: How the rejected ICA components are removed from the optimally combined data,
+#: as fMRIPost-AROMA's ``--denoising-method``
+DENOISING_METHODS = ('aggr', 'nonaggr', 'orthaggr')
+
+
+class _TedanaDenoiseInputSpec(BaseInterfaceInputSpec):
+    method = traits.Enum(*DENOISING_METHODS, mandatory=True, desc='Denoising method')
+    bold_file = File(
+        exists=True,
+        mandatory=True,
+        desc=(
+            "Optimally combined BOLD series: tedana's, or fMRIPrep's in a target space, "
+            'with the non-steady-state volumes'
+        ),
+    )
+    mask_file = File(exists=True, mandatory=True, desc='Mask of the voxels to denoise')
+    skip_vols = traits.Int(
+        0,
+        usedefault=True,
+        desc=(
+            'Number of non-steady-state volumes at the beginning of bold_file, which tedana '
+            'removed: they are removed from the denoised series too'
+        ),
+    )
+    mixing = File(exists=True, mandatory=True, desc="tedana's ICA mixing matrix")
+    metrics = File(
+        exists=True,
+        mandatory=True,
+        desc="tedana's ICA component metrics, with the classification of each component",
+    )
+
+
+class _TedanaDenoiseOutputSpec(TraitedSpec):
+    denoised_file = File(exists=True, desc='Denoised BOLD series')
+
+
+class TedanaDenoise(SimpleInterface):
+    """Remove tedana's rejected ICA components from optimally combined data.
+
+    The data are tedana's optimally combined series in the native BOLD space, or
+    fMRIPrep's (or tedana's, resampled) in a target space.
+    See :func:`denoise_timeseries` for the methods. ``nonaggr`` reproduces tedana's
+    denoised series, and ``orthaggr`` its denoised series with ``--tedort``.
+    """
+
+    input_spec = _TedanaDenoiseInputSpec
+    output_spec = _TedanaDenoiseOutputSpec
+
+    def _run_interface(self, runtime):
+        import nibabel as nb
+        import numpy as np
+        import pandas as pd
+
+        bold_img = nb.load(self.inputs.bold_file)
+        mask = np.asanyarray(nb.load(self.inputs.mask_file).dataobj) > 0
+        mixing = pd.read_table(self.inputs.mixing)
+        classification = (
+            pd.read_table(self.inputs.metrics)
+            .set_index('Component')['classification']
+            .reindex(mixing.columns)
+        )
+        if classification.isna().any():
+            raise ValueError(
+                'No classification for the components '
+                f'{", ".join(classification.index[classification.isna()])} of the mixing matrix.'
+            )
+
+        data = bold_img.get_fdata(dtype=np.float32)[..., self.inputs.skip_vols :]
+        if data.shape[-1] != len(mixing):
+            raise ValueError(
+                f'{self.inputs.bold_file} has {data.shape[-1]} volumes after the '
+                f'{self.inputs.skip_vols} non-steady-state ones, but the mixing matrix has '
+                f'{len(mixing)}.'
+            )
+
+        if mask.shape != data.shape[:3]:
+            raise ValueError(f'The mask {self.inputs.mask_file} is not on the grid of the data.')
+
+        denoised = np.zeros(data.shape, dtype=np.float32)
+        denoised[mask] = denoise_timeseries(
+            data[mask].T,
+            mixing.to_numpy(),
+            rejected=(classification == 'rejected').to_numpy(),
+            accepted=(classification == 'accepted').to_numpy(),
+            method=self.inputs.method,
+        ).T
+
+        out_img = nb.Nifti1Image(denoised, bold_img.affine, bold_img.header)
+        out_img.set_data_dtype(np.float32)
+        out_file = os.path.join(runtime.cwd, f'{self.inputs.method}Denoised_bold.nii.gz')
+        out_img.to_filename(out_file)
+        self._results['denoised_file'] = out_file
+        return runtime
+
+
+def denoise_timeseries(data, mixing, *, rejected, accepted, method):
+    """Remove the rejected ICA components from time series.
+
+    The methods are those of fMRIPost-AROMA's ``--denoising-method``. The component
+    time series are fit to the mean-centered data, and their fit is subtracted, so the
+    mean of the data is kept.
+
+    Parameters
+    ----------
+    data : :obj:`numpy.ndarray`
+        Time series, time by voxels.
+    mixing : :obj:`numpy.ndarray`
+        Time series of the ICA components, time by components.
+    rejected, accepted : :obj:`numpy.ndarray`
+        Whether each component was rejected or accepted (boolean, one per component).
+    method : {'aggr', 'nonaggr', 'orthaggr'}
+        ``aggr`` regresses the rejected components out of the data, with all of the
+        variance they share with the accepted components.
+        ``nonaggr`` fits all of the components, and subtracts the fit of the rejected ones,
+        as tedana does: the variance that the rejected components share with the others
+        is kept.
+        ``orthaggr`` regresses out the part of the rejected components that is orthogonal
+        to the accepted ones, as tedana does with ``--tedort``.
+
+    Returns
+    -------
+    :obj:`numpy.ndarray`
+        The denoised time series, time by voxels.
+
+    Examples
+    --------
+    A rejected component that shares variance with an accepted one:
+
+    >>> import numpy as np
+    >>> rng = np.random.default_rng(0)
+    >>> # Orthonormal, mean-centered time series
+    >>> series = np.linalg.qr(rng.standard_normal((100, 2)) - 0.5)[0]
+    >>> series -= series.mean(axis=0)
+    >>> accepted_ts, other_ts = np.linalg.qr(series)[0].T
+    >>> mixing = np.column_stack([accepted_ts, accepted_ts + other_ts])
+    >>> data = (100 + 2 * mixing[:, 0] + 3 * mixing[:, 1])[:, None]
+    >>> components = {'accepted': np.array([True, False]), 'rejected': np.array([False, True])}
+
+    The weight of the accepted component's time series in the denoised data:
+
+    >>> for method in DENOISING_METHODS:
+    ...     denoised = denoise_timeseries(data, mixing, **components, method=method)
+    ...     weight = (denoised[:, 0] - denoised[:, 0].mean()) @ accepted_ts
+    ...     print(f'{method}: {weight:.2f}, mean {denoised.mean():.2f}')
+    aggr: 1.00, mean 100.00
+    nonaggr: 2.00, mean 100.00
+    orthaggr: 5.00, mean 100.00
+    """
+    import numpy as np
+
+    data = np.asarray(data, dtype=np.float64)
+    mixing = np.asarray(mixing, dtype=np.float64)
+    rejected = np.asarray(rejected, dtype=bool)
+    accepted = np.asarray(accepted, dtype=bool)
+    if not rejected.any():
+        return data.copy()
+
+    centered = data - data.mean(axis=0)
+    noise = mixing[:, rejected]
+    if method == 'nonaggr':
+        betas = np.linalg.lstsq(mixing, centered, rcond=None)[0][rejected]
+    else:
+        if method == 'orthaggr' and accepted.any():
+            signal = mixing[:, accepted]
+            noise = noise - signal @ np.linalg.lstsq(signal, noise, rcond=None)[0]
+
+        betas = np.linalg.lstsq(noise, centered, rcond=None)[0]
+
+    return data - noise @ betas

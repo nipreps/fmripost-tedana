@@ -29,9 +29,8 @@
 from nipype.interfaces import utility as niu
 from nipype.pipeline import engine as pe
 
-#: Outputs of tedana resampled to the output spaces: BOLD series, and 3D maps
-#: with the interpolation they are resampled with
-RESAMPLED_SERIES = ('optcom', 'denoised')
+#: Outputs of tedana resampled to the output spaces, other than the BOLD series:
+#: 3D maps, with the interpolation they are resampled with
 RESAMPLED_MAPS = {
     't2star': 'LanczosWindowedSinc',
     's0': 'LanczosWindowedSinc',
@@ -41,6 +40,7 @@ RESAMPLED_MAPS = {
 
 def init_tedana_resample_wf(
     *,
+    series: tuple[str, ...] = ('optcom',),
     metadata: dict,
     mem_gb: dict,
     omp_nthreads: int = 1,
@@ -70,6 +70,9 @@ def init_tedana_resample_wf(
 
     Parameters
     ----------
+    series : :obj:`tuple` of :obj:`str`
+        Names of the BOLD series to resample (e.g., ``optcom`` and ``nonaggrDenoised``),
+        each an input and an output of the workflow.
     metadata : :obj:`dict`
         Metadata of the BOLD series.
     mem_gb : :obj:`dict`
@@ -82,8 +85,9 @@ def init_tedana_resample_wf(
 
     Inputs
     ------
-    optcom, denoised
-        tedana's optimally combined and denoised BOLD series, in the native BOLD space.
+    <series>
+        BOLD series in the native BOLD space: tedana's optimally combined series, and the
+        denoised ones.
     t2star, s0
         tedana's T2* and S0 maps, in the native BOLD space.
     bold_mask
@@ -102,7 +106,7 @@ def init_tedana_resample_wf(
 
     Outputs
     -------
-    optcom, denoised, t2star, s0, bold_mask
+    <series>, t2star, s0, bold_mask
         The inputs, resampled to the target space.
     resampling_reference
         The grid they were resampled to.
@@ -116,7 +120,7 @@ def init_tedana_resample_wf(
     inputnode = pe.Node(
         niu.IdentityInterface(
             fields=[
-                *RESAMPLED_SERIES,
+                *series,
                 *RESAMPLED_MAPS,
                 'boldref2anat_xfm',
                 'anat2std_xfm',
@@ -129,23 +133,23 @@ def init_tedana_resample_wf(
     )
     outputnode = pe.Node(
         niu.IdentityInterface(
-            fields=[*RESAMPLED_SERIES, *RESAMPLED_MAPS, 'resampling_reference'],
+            fields=[*series, *RESAMPLED_MAPS, 'resampling_reference'],
         ),
         name='outputnode',
     )
 
     series_wfs = []
-    for series in RESAMPLED_SERIES:
+    for bold_series in series:
         series_wf = init_bold_volumetric_resample_wf(
             metadata=metadata,
             mem_gb=mem_gb,
             jacobian=False,
             omp_nthreads=omp_nthreads,
-            name=f'resample_{series}_wf',
+            name=f'resample_{bold_series}_wf',
         )
         workflow.connect([
             (inputnode, series_wf, [
-                (series, 'inputnode.bold_file'),
+                (bold_series, 'inputnode.bold_file'),
                 # The grid of the BOLD reference, to keep its resolution
                 ('bold_mask', 'inputnode.run_boldref'),
                 ('target_ref_file', 'inputnode.target_ref_file'),
@@ -154,7 +158,7 @@ def init_tedana_resample_wf(
                 ('anat2std_xfm', 'inputnode.anat2std_xfm'),
                 ('resolution', 'inputnode.resolution'),
             ]),
-            (series_wf, outputnode, [('outputnode.bold_file', series)]),
+            (series_wf, outputnode, [('outputnode.bold_file', bold_series)]),
         ])  # fmt:skip
         series_wfs.append(series_wf)
 

@@ -81,6 +81,7 @@ def test_tedana_defaults(tmp_path):
         'maxit',
         'maxrestart',
         'tedort',
+        'denoise_method',
         'gscontrol',
         'png_cmap',
     ):
@@ -97,6 +98,9 @@ def test_tedana_options(tmp_path):
         '--maxit',
         '100',
         '--tedort',
+        '--denoising-method',
+        'aggr',
+        'orthaggr',
         '--gscontrol',
         'mir',
         'gsr',
@@ -105,6 +109,7 @@ def test_tedana_options(tmp_path):
     assert opts.tree == 'meica'
     assert opts.maxit == 100
     assert opts.tedort is True
+    assert opts.denoise_method == ['aggr', 'orthaggr']
     assert opts.gscontrol == ['mir', 'gsr']
 
 

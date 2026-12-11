@@ -67,7 +67,9 @@ Multi-echo Denoising
 decomposes the optimally combined data with a principal component analysis (PCA)
 and an independent component analysis (ICA),
 classifies the ICA components as BOLD-like or noise based on the TE-dependence of
-their signal, and removes the noise components from the optimally combined data.
+their signal.
+The rejected components are then removed from the optimally combined data in the native
+BOLD space, with each method of ``--denoising-method`` (see :ref:`outputs`).
 The options in the "Options for running tedana" group of the command line
 (see :ref:`Usage`) are passed to *tedana*.
 The ICA uses the master random seed of the run (``--random-seed``).
@@ -92,10 +94,15 @@ Resampling to the output spaces
     )
 
 *tedana*'s outputs are in the native BOLD space.
-For the anatomical and standard spaces requested with ``--output-spaces``,
-the optimally combined and denoised BOLD series are resampled with
-*fMRIPrep*'s own resampling workflow, and the T2* and S0 maps and the brain mask with
-``antsApplyTransforms``, in a single step that combines *fMRIPrep*'s coregistration
-transform and, for standard spaces, its spatial normalization transform.
+In the anatomical and standard spaces requested with ``--output-spaces``,
+*fMRIPrep*'s preprocessed BOLD series is denoised with *tedana*'s ICA components,
+as in *fMRIPost-AROMA*, and *tedana*'s T2* and S0 maps are resampled to its grid
+with ``antsApplyTransforms`` (see :ref:`outputs`).
+
+With ``--force-resample``, or where *fMRIPrep*'s series is not found,
+*tedana*'s optimally combined BOLD series is resampled with *fMRIPrep*'s own resampling
+workflow, and the T2* and S0 maps and the brain mask with ``antsApplyTransforms``,
+in a single step that combines *fMRIPrep*'s coregistration transform and, for standard
+spaces, its spatial normalization transform, and the resampled series is denoised.
 The data are already corrected for head motion and susceptibility distortions
 in the native BOLD space, so these corrections are not applied again.
