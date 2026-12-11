@@ -75,3 +75,27 @@ The ICA uses the master random seed of the run (``--random-seed``).
 *tedana*'s figures, its own report and its description of the methods of the run
 are added to the visual report (see :ref:`outputs`).
 
+
+Resampling to the output spaces
+-------------------------------
+:py:func:`~fmripost_tedana.workflows.resampling.init_tedana_resample_wf`
+
+.. workflow::
+    :graph2use: orig
+    :simple_form: yes
+
+    from fmripost_tedana.workflows.resampling import init_tedana_resample_wf
+
+    wf = init_tedana_resample_wf(
+        metadata={'RepetitionTime': 2.0},
+        mem_gb={'resampled': 1},
+    )
+
+*tedana*'s outputs are in the native BOLD space.
+For the anatomical and standard spaces requested with ``--output-spaces``,
+the optimally combined and denoised BOLD series are resampled with
+*fMRIPrep*'s own resampling workflow, and the T2* and S0 maps and the brain mask with
+``antsApplyTransforms``, in a single step that combines *fMRIPrep*'s coregistration
+transform and, for standard spaces, its spatial normalization transform.
+The data are already corrected for head motion and susceptibility distortions
+in the native BOLD space, so these corrections are not applied again.

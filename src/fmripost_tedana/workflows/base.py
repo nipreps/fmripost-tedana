@@ -313,10 +313,13 @@ def init_single_run_wf(bold_file):
     The preprocessed echoes of the run, in the native BOLD space, its brain mask and
     its confounds are collected from the derivatives, and denoised with tedana
     (see :func:`~fmripost_tedana.workflows.tedana.init_tedana_wf`).
+    tedana's outputs are then resampled to the requested output spaces with fMRIPrep's
+    transforms (see :func:`~fmripost_tedana.workflows.resampling.init_tedana_resample_wf`).
     """
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
 
     from fmripost_tedana.utils.bids import (
+        collect_anatomical,
         collect_derivatives,
         collect_echoes,
         drop_echo,
@@ -398,12 +401,40 @@ def init_single_run_wf(bold_file):
             allow_multiple=False,
             spaces=None,
         )
-        for key in ('bold_mask_native', 'bold_confounds'):
+        for key in ('bold_mask_native', 'bold_confounds', 'boldref2anat'):
             functional_cache[key] = echo_cache[key]
 
     functional_cache['bold_echos'] = echo_files
     if not functional_cache['bold_mask_native']:
         raise ValueError(f'No brain mask in the native BOLD space found for {name_source}.')
+
+    output_spaces = get_output_spaces()
+    if output_spaces['anat'] or output_spaces['std']:
+        # The anatomical derivatives may be in any derivatives dataset (e.g., anatomical
+        # derivatives computed apart), and are taken from the first that has them
+        std_names = [space.split(':')[0] for space in output_spaces['std']]
+        anat = {
+            'anat_preproc': None,
+            'anat_mask': None,
+            'anat2outputspaces_xfm': [None] * len(std_names),
+        }
+        for derivatives_dataset in derivatives_datasets:
+            found = collect_anatomical(derivatives_dataset, entities, std_names)
+            for key in ('anat_preproc', 'anat_mask'):
+                anat[key] = anat[key] or found[key]
+
+            anat['anat2outputspaces_xfm'] = [
+                xfm or new
+                for xfm, new in zip(
+                    anat['anat2outputspaces_xfm'],
+                    found['anat2outputspaces_xfm'],
+                    strict=True,
+                )
+            ]
+
+        functional_cache.update(anat)
+
+    check_resampling_inputs(functional_cache, output_spaces)
 
     config.loggers.workflow.info(
         (
@@ -431,12 +462,250 @@ def init_single_run_wf(bold_file):
         echo_times=echo_times,
         skip_vols=skip_vols,
         mem_gb=_tedana_mem_gb(echo_files),
+        native_outputs=output_spaces['native'],
     )
     tedana_wf.inputs.inputnode.echo_files = echo_files
     tedana_wf.inputs.inputnode.bold_mask = functional_cache['bold_mask_native']
     workflow.add_nodes([tedana_wf])
 
+    if output_spaces['anat'] or output_spaces['std']:
+        init_resampling(
+            workflow,
+            tedana_wf,
+            functional_cache=functional_cache,
+            output_spaces=output_spaces,
+            name_source=name_source,
+            echo_file=echo_files[0],
+        )
+
+    resampled_to = list(output_spaces['std'])
+    if output_spaces['anat']:
+        resampled_to.insert(0, 'the anatomical space')
+
+    if resampled_to:
+        workflow.__desc__ = (
+            "*tedana*'s optimally combined and denoised BOLD series, and its T2* and S0 maps, "
+            f'were resampled from the native BOLD space to {_join(resampled_to)} in a single '
+            "interpolation step, with *fMRIPrep*'s coregistration transform"
+            f'{" and its spatial normalization transforms" if output_spaces["std"] else ""}.\n'
+        )
+
     return workflow
+
+
+#: Names of the native BOLD space in --output-spaces
+NATIVE_SPACES = frozenset({'func', 'run', 'bold', 'boldref', 'sbref'})
+#: Names of the anatomical space in --output-spaces
+ANAT_SPACES = frozenset({'anat', 'T1w', 'T2w'})
+
+
+def get_output_spaces() -> dict:
+    """Sort the requested output spaces into native, anatomical and standard spaces.
+
+    Without ``--output-spaces``, tedana's outputs are only written in the native BOLD
+    space, where tedana runs.
+
+    Returns
+    -------
+    dict
+        ``native`` and ``anat`` (:obj:`bool`): whether these spaces were requested;
+        ``std`` (:obj:`list` of :obj:`str`): the standard spaces, as
+        ``spaces.cached.get_spaces(nonstandard=False, dim=(3,))`` lists them.
+
+    Examples
+    --------
+    >>> from niworkflows.utils.spaces import Reference, SpatialReferences
+    >>> config.workflow.spaces = SpatialReferences(
+    ...     [Reference('T1w'), Reference('MNI152NLin2009cAsym', {'res': 2})],
+    ... )
+    >>> config.workflow.spaces.checkpoint()
+    >>> get_output_spaces()
+    {'native': False, 'anat': True, 'std': ['MNI152NLin2009cAsym']}
+    >>> config.workflow.spaces = SpatialReferences()
+    >>> config.workflow.spaces.checkpoint()
+    >>> get_output_spaces()
+    {'native': True, 'anat': False, 'std': []}
+    """
+    spaces = config.workflow.spaces
+    # Spaces added after the requested ones (e.g., MNI152NLin6Asym) are not outputs
+    requested = spaces.cached if spaces.is_cached() else spaces
+    nonstd = set(requested.get_nonstandard())
+    std = requested.get_spaces(nonstandard=False, dim=(3,))
+    return {
+        'native': not (nonstd or std) or bool(nonstd & NATIVE_SPACES),
+        'anat': bool(nonstd & ANAT_SPACES),
+        'std': std,
+    }
+
+
+def check_resampling_inputs(functional_cache: dict, output_spaces: dict) -> None:
+    """Check that the derivatives to resample to the output spaces were found.
+
+    Examples
+    --------
+    >>> check_resampling_inputs({}, {'native': True, 'anat': False, 'std': []})
+    >>> check_resampling_inputs(
+    ...     {'boldref2anat': 'xfm.txt', 'anat_preproc': 'T1w.nii.gz', 'anat_mask': 'mask.nii.gz'},
+    ...     {'native': False, 'anat': True, 'std': ['MNI152NLin2009cAsym']},
+    ... )
+    Traceback (most recent call last):
+    ...
+    ValueError: Not found for the output spaces: anatomical-to-MNI152NLin2009cAsym transform.
+    """
+    missing = []
+    resampled = output_spaces['anat'] or output_spaces['std']
+    if resampled and not functional_cache.get('boldref2anat'):
+        missing.append('BOLD-reference-to-anatomical transform')
+
+    if output_spaces['anat']:
+        for key, desc in (
+            ('anat_preproc', 'anatomical reference'),
+            ('anat_mask', 'anatomical brain mask'),
+        ):
+            if not functional_cache.get(key):
+                missing.append(desc)
+
+    xfms = functional_cache.get('anat2outputspaces_xfm') or [None] * len(output_spaces['std'])
+    missing += [
+        f'anatomical-to-{space} transform'
+        for space, xfm in zip(output_spaces['std'], xfms, strict=True)
+        if not xfm
+    ]
+    if missing:
+        raise ValueError(f'Not found for the output spaces: {", ".join(missing)}.')
+
+
+def init_resampling(
+    workflow,
+    tedana_wf,
+    *,
+    functional_cache,
+    output_spaces,
+    name_source,
+    echo_file,
+):
+    """Resample tedana's outputs to the anatomical and standard output spaces."""
+    from fmriprep.utils.misc import estimate_bold_mem_usage
+    from smriprep.workflows.outputs import init_template_iterator_wf
+
+    from fmripost_tedana.interfaces.bids import DerivativesDataSink
+    from fmripost_tedana.workflows.resampling import (
+        RESAMPLED_MAPS,
+        RESAMPLED_SERIES,
+        init_tedana_resample_wf,
+    )
+    from fmripost_tedana.workflows.tedana import NATIVE_DERIVATIVES
+
+    metadata = config.execution.layout.get_metadata(echo_file)
+    mem_gb = estimate_bold_mem_usage(echo_file)[1]
+    # The resampled outputs are named as tedana's, and the brain mask as fMRIPrep's
+    entities = {
+        **dict(NATIVE_DERIVATIVES),
+        'bold_mask': {'desc': 'brain', 'suffix': 'mask', 'compress': True},
+    }
+
+    def _connect(resample_wf, *, target, space=None):
+        workflow.connect([
+            (tedana_wf, resample_wf, [
+                ('outputnode.optcom', 'inputnode.optcom'),
+                ('outputnode.denoised', 'inputnode.denoised'),
+                ('outputnode.t2star', 'inputnode.t2star'),
+                ('outputnode.s0', 'inputnode.s0'),
+            ]),
+        ])  # fmt:skip
+        resample_wf.inputs.inputnode.bold_mask = functional_cache['bold_mask_native']
+        resample_wf.inputs.inputnode.boldref2anat_xfm = functional_cache['boldref2anat']
+        for output in (*RESAMPLED_SERIES, *RESAMPLED_MAPS):
+            ds_output = pe.Node(
+                DerivativesDataSink(
+                    base_directory=config.execution.output_dir,
+                    source_file=name_source,
+                    **entities[output],
+                    **({'space': space} if space else {}),
+                ),
+                name=f'ds_{output}_{target}',
+                run_without_submitting=True,
+            )
+            workflow.connect([(resample_wf, ds_output, [(f'outputnode.{output}', 'in_file')])])
+            if target == 'std':
+                workflow.connect([
+                    (template_iterator_wf, ds_output, [
+                        ('outputnode.space', 'space'),
+                        (('outputnode.resolution', _res_entity), 'res'),
+                    ]),
+                ])  # fmt:skip
+
+    if output_spaces['anat']:
+        anat_wf = init_tedana_resample_wf(
+            metadata=metadata,
+            mem_gb=mem_gb,
+            omp_nthreads=config.nipype.omp_nthreads,
+            name='tedana_anat_wf',
+        )
+        # As fMRIPrep, keep the resolution of the BOLD data in the anatomical space
+        anat_wf.inputs.inputnode.resolution = 'native'
+        anat_wf.inputs.inputnode.target_ref_file = functional_cache['anat_preproc']
+        anat_wf.inputs.inputnode.target_mask = functional_cache['anat_mask']
+        anat_space = 'T1w'
+        if re.search(r'_T2w\.nii(\.gz)?$', functional_cache['anat_preproc']):
+            anat_space = 'T2w'
+
+        _connect(anat_wf, target='anat', space=anat_space)
+
+    if output_spaces['std']:
+        template_iterator_wf = init_template_iterator_wf(
+            spaces=config.workflow.spaces,
+            sloppy=config.execution.sloppy,
+        )
+        template_iterator_wf.inputs.inputnode.template = output_spaces['std']
+        template_iterator_wf.inputs.inputnode.anat2std_xfm = functional_cache[
+            'anat2outputspaces_xfm'
+        ]
+        std_wf = init_tedana_resample_wf(
+            metadata=metadata,
+            mem_gb=mem_gb,
+            omp_nthreads=config.nipype.omp_nthreads,
+            name='tedana_std_wf',
+        )
+        workflow.connect([
+            (template_iterator_wf, std_wf, [
+                ('outputnode.std_t1w', 'inputnode.target_ref_file'),
+                ('outputnode.std_mask', 'inputnode.target_mask'),
+                ('outputnode.anat2std_xfm', 'inputnode.anat2std_xfm'),
+                ('outputnode.resolution', 'inputnode.resolution'),
+            ]),
+        ])  # fmt:skip
+        _connect(std_wf, target='std')
+
+
+def _res_entity(resolution):
+    """Return the ``res`` entity of a template's resolution, as fMRIPrep names its outputs.
+
+    The native resolution of the BOLD data has no ``res`` entity.
+
+    >>> _res_entity('2')
+    '2'
+    >>> _res_entity('native') is None
+    True
+    """
+    return None if resolution in (None, 'native') else str(resolution)
+
+
+def _join(items):
+    """Join items as an English list.
+
+    >>> _join(['a'])
+    'a'
+    >>> _join(['a', 'b'])
+    'a and b'
+    >>> _join(['a', 'b', 'c'])
+    'a, b, and c'
+    """
+    items = list(items)
+    if len(items) < 3:
+        return ' and '.join(items)
+
+    return f'{", ".join(items[:-1])}, and {items[-1]}'
 
 
 def _tedana_mem_gb(echo_files):

@@ -149,3 +149,73 @@ def test_collect_bold_files_raw_skips_single_echo(tmp_path):
         assert collect_bold_files('01')['bold'] == [
             str(func_dir / 'sub-01_task-rest_echo-1_bold.nii.gz'),
         ]
+
+
+def _set_output_spaces(spaces, monkeypatch):
+    """Request output spaces, without fetching the templates from TemplateFlow."""
+    import smriprep.workflows.outputs
+
+    monkeypatch.setattr(
+        smriprep.workflows.outputs,
+        'fetch_template_files',
+        lambda *args, **kwargs: None,
+    )
+    config.execution.output_spaces = spaces
+    config.init_spaces()
+
+
+def test_init_single_run_wf_output_spaces(monkeypatch):
+    """tedana's outputs are resampled to the anatomical and standard spaces only."""
+    with mock_config():
+        _set_output_spaces('T1w MNI152NLin2009cAsym:res-2', monkeypatch)
+        bold_file = collect_bold_files('01')['bold'][0]
+        run_wf = init_single_run_wf(bold_file)
+
+        # The native BOLD space was not requested, but tedana's tables are written
+        assert run_wf.get_node('tedana_wf.ds_denoised') is None
+        assert run_wf.get_node('tedana_wf.ds_metrics') is not None
+
+        anat_wf = run_wf.get_node('tedana_anat_wf')
+        assert anat_wf is not None
+        inputnode = anat_wf.get_node('inputnode')
+        assert (
+            os.path.basename(inputnode.inputs.target_ref_file) == 'sub-01_desc-preproc_T1w.nii.gz'
+        )
+        assert os.path.basename(inputnode.inputs.boldref2anat_xfm) == (
+            'sub-01_task-rest_from-boldref_to-T1w_mode-image_desc-coreg_xfm.txt'
+        )
+        assert inputnode.inputs.resolution == 'native'
+        for output in ('optcom', 'denoised', 't2star', 's0', 'bold_mask'):
+            ds_anat = run_wf.get_node(f'ds_{output}_anat')
+            assert ds_anat.inputs.space == 'T1w'
+
+        iterator = run_wf.get_node('template_iterator_wf.inputnode')
+        assert iterator.inputs.template == ['MNI152NLin2009cAsym']
+        assert [os.path.basename(f) for f in iterator.inputs.anat2std_xfm] == [
+            'sub-01_from-T1w_to-MNI152NLin2009cAsym_mode-image_xfm.h5',
+        ]
+        assert run_wf.get_node('tedana_std_wf') is not None
+        assert run_wf.get_node('ds_denoised_std') is not None
+        assert 'MNI152NLin2009cAsym' in run_wf.__desc__
+
+
+def test_init_single_run_wf_native_space_only(monkeypatch):
+    """Without --output-spaces, tedana's outputs are only written in the native space."""
+    with mock_config():
+        _set_output_spaces(None, monkeypatch)
+        run_wf = init_single_run_wf(collect_bold_files('01')['bold'][0])
+
+        assert run_wf.get_node('tedana_wf.ds_denoised') is not None
+        assert run_wf.get_node('tedana_anat_wf') is None
+        assert run_wf.get_node('tedana_std_wf') is None
+
+
+def test_init_single_run_wf_missing_transform(monkeypatch):
+    """A standard space without a transform from the anatomical space cannot be written."""
+    import pytest
+
+    with mock_config():
+        _set_output_spaces('func MNI152NLin6Asym:res-2', monkeypatch)
+        bold_file = collect_bold_files('01')['bold'][0]
+        with pytest.raises(ValueError, match='anatomical-to-MNI152NLin6Asym transform'):
+            init_single_run_wf(bold_file)

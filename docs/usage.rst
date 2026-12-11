@@ -22,6 +22,8 @@ derivatives are given with ``--derivatives``.
 .. important::
    *fMRIPost-tedana* denoises the preprocessed echoes of each run in the native BOLD space.
    Make sure you run *fMRIPrep* with ``--me-output-echos``, so that it writes them.
+   The outputs are resampled to the spaces requested with ``--output-spaces`` with
+   *fMRIPrep*'s transforms, so request the same standard spaces from *fMRIPrep*.
 
 We highly recommend that you validate your dataset with the free, online
 `BIDS Validator <https://bids-standard.github.io/bids-validator/>`_.

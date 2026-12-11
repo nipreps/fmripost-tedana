@@ -17,8 +17,8 @@ upcoming `BEP 011`_ and `BEP 012`_).
     of processing and ensures the transparency of *fMRIPost-tedana* operation.
 
 2.  **Derivatives (denoised data)**:
-    The optimally combined and the denoised BOLD series, in the native BOLD space,
-    and the T2* and S0 maps.
+    The optimally combined and the denoised BOLD series, and the T2* and S0 maps,
+    in the native BOLD space and in the spaces requested with ``--output-spaces``.
 
 3.  **ICA outputs**:
     Outputs from the independent component analysis (ICA):
@@ -84,8 +84,9 @@ Functional derivatives
 Derivative data are written to ``<output dir>/sub-<label>/``.
 All derivatives contain ``task-<task_label>`` (mandatory) and ``run-<run_index>`` (optional),
 and these will be indicated with ``[specifiers]``.
-They are in the native BOLD space of *fMRIPrep*, so they have no ``space`` entity,
-and they describe the combined echoes, so they have no ``echo`` entity::
+*tedana* denoises the data in the native BOLD space of *fMRIPrep*,
+and its outputs there have no ``space`` entity.
+They describe the combined echoes, so they have no ``echo`` entity::
 
   sub-<label>/
     func/
@@ -112,3 +113,32 @@ and they describe the combined echoes, so they have no ``echo`` entity::
 The non-steady-state volumes at the beginning of each run are not included in
 the BOLD series and component time series.
 
+
+Output spaces
+~~~~~~~~~~~~~
+
+By default, the outputs are only written in the native BOLD space.
+``--output-spaces`` selects the spaces to write them in:
+``func`` for the native BOLD space, ``T1w`` (or ``anat``) for the anatomical space,
+and standard spaces such as ``MNI152NLin2009cAsym:res-2``.
+For example, ``--output-spaces func T1w MNI152NLin2009cAsym:res-2``
+writes the outputs in all three.
+
+The optimally combined and denoised BOLD series, the T2* and S0 maps,
+and the brain mask are resampled from the native BOLD space in a single step,
+with *fMRIPrep*'s coregistration transform and, for standard spaces,
+its spatial normalization transform.
+These transforms must be in the *fMRIPrep* derivatives.
+The resampled outputs are::
+
+  sub-<label>/
+    func/
+      sub-<label>_[specifiers]_space-<space>[_res-<res>]_desc-optcom_bold.nii.gz
+      sub-<label>_[specifiers]_space-<space>[_res-<res>]_desc-denoised_bold.nii.gz
+      sub-<label>_[specifiers]_space-<space>[_res-<res>]_T2starmap.nii.gz
+      sub-<label>_[specifiers]_space-<space>[_res-<res>]_S0map.nii.gz
+      sub-<label>_[specifiers]_space-<space>[_res-<res>]_desc-brain_mask.nii.gz
+
+In the anatomical space, the outputs keep the resolution of the BOLD data.
+The adaptive mask and the ICA component maps are only written in the native BOLD space,
+and the tables (the mixing matrix and the component metrics) are always written.

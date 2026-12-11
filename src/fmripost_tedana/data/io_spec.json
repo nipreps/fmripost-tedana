@@ -102,6 +102,33 @@
                     ".nii"
                 ]
             },
+            "anat_preproc": {
+                "datatype": "anat",
+                "space": null,
+                "res": null,
+                "den": null,
+                "desc": "preproc",
+                "suffix": [
+                    "T1w",
+                    "T2w"
+                ],
+                "extension": [
+                    ".nii.gz",
+                    ".nii"
+                ]
+            },
+            "anat_mask": {
+                "datatype": "anat",
+                "space": null,
+                "res": null,
+                "den": null,
+                "desc": "brain",
+                "suffix": "mask",
+                "extension": [
+                    ".nii.gz",
+                    ".nii"
+                ]
+            },
             "anat_dseg": {
                 "datatype": "anat",
                 "space": null,
@@ -144,7 +171,7 @@
             },
             "boldref2anat": {
                 "datatype": "func",
-                "from": "boldref",
+                "from": ["boldref", "run"],
                 "to": ["anat", "T1w", "T2w"],
                 "mode": "image",
                 "suffix": "xfm",

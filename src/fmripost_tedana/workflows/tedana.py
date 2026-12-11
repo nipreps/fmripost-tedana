@@ -31,15 +31,19 @@ from nipype.pipeline import engine as pe
 
 from fmripost_tedana import config
 
-#: tedana's outputs written to the output dataset, as
-#: (output of :class:`~fmripost_tedana.interfaces.tedana.Tedana`, entities)
-DERIVATIVES = (
+#: tedana's images, which are in the native BOLD space, as
+#: (output of :class:`~fmripost_tedana.interfaces.tedana.Tedana`, entities).
+#: The BOLD series, the T2* and S0 maps are also resampled to the other output spaces.
+NATIVE_DERIVATIVES = (
     ('optcom', {'desc': 'optcom', 'suffix': 'bold', 'compress': True}),
     ('denoised', {'desc': 'denoised', 'suffix': 'bold', 'compress': True}),
     ('t2star', {'suffix': 'T2starmap', 'compress': True}),
     ('s0', {'suffix': 'S0map', 'compress': True}),
     ('adaptive_mask', {'desc': 'adaptiveGoodSignal', 'suffix': 'mask', 'compress': True}),
     ('ica_components', {'desc': 'ICA', 'suffix': 'components', 'compress': True}),
+)
+#: tedana's outputs that are not images, which are written whatever the output spaces
+TABULAR_DERIVATIVES = (
     ('ica_mixing', {'desc': 'ICA', 'suffix': 'mixing', 'extension': '.tsv'}),
     ('metrics', {'desc': 'tedana', 'suffix': 'metrics', 'extension': '.tsv'}),
     ('metrics_json', {'desc': 'tedana', 'suffix': 'metrics', 'extension': '.json'}),
@@ -52,6 +56,7 @@ def init_tedana_wf(
     echo_times: list[float],
     skip_vols: int,
     mem_gb: float,
+    native_outputs: bool = True,
     name: str = 'tedana_wf',
 ):
     """Denoise the echoes of one multi-echo BOLD run with tedana.
@@ -87,6 +92,9 @@ def init_tedana_wf(
         tedana removes them, so they are not in the outputs.
     mem_gb : :obj:`float`
         Memory that tedana is expected to need, in GB.
+    native_outputs : :obj:`bool`
+        Whether to write tedana's images in the native BOLD space.
+        Its tables (the ICA mixing matrix and the component metrics) are always written.
     name : :obj:`str`
         Name of the workflow.
 
@@ -99,8 +107,12 @@ def init_tedana_wf(
 
     Outputs
     -------
+    optcom
+        The optimally combined BOLD series.
     denoised
         The denoised, optimally combined BOLD series.
+    t2star, s0
+        The T2* and S0 maps.
     """
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
     from tedana import __version__ as tedana_version
@@ -156,7 +168,10 @@ are in the run's section of this report.
         niu.IdentityInterface(fields=['echo_files', 'bold_mask']),
         name='inputnode',
     )
-    outputnode = pe.Node(niu.IdentityInterface(fields=['denoised']), name='outputnode')
+    outputnode = pe.Node(
+        niu.IdentityInterface(fields=['optcom', 'denoised', 't2star', 's0']),
+        name='outputnode',
+    )
 
     # By default, --omp-nthreads may exceed --nthreads (e.g., with --nthreads 1),
     # but the node cannot get more processors than the plugin has
@@ -187,10 +202,19 @@ are in the run's section of this report.
             ('echo_files', 'in_files'),
             ('bold_mask', 'mask'),
         ]),
-        (tedana, outputnode, [('denoised', 'denoised')]),
+        (tedana, outputnode, [
+            ('optcom', 'optcom'),
+            ('denoised', 'denoised'),
+            ('t2star', 't2star'),
+            ('s0', 's0'),
+        ]),
     ])  # fmt:skip
 
-    for output, entities in DERIVATIVES:
+    derivatives = TABULAR_DERIVATIVES
+    if native_outputs:
+        derivatives = NATIVE_DERIVATIVES + TABULAR_DERIVATIVES
+
+    for output, entities in derivatives:
         ds_output = pe.Node(
             DerivativesDataSink(
                 base_directory=config.execution.output_dir,

@@ -39,7 +39,9 @@ def _write_skeleton(root):
 
     The run has three echoes in the native BOLD space (as written by fMRIPrep's
     ``--me-output-echos``), a brain mask and confounds, as well as the combined
-    series in MNI152NLin6Asym space.
+    series in MNI152NLin6Asym space. There is also a T1w reference with its brain mask,
+    the transform from the BOLD reference to the T1w space, and the transform from the
+    T1w space to MNI152NLin2009cAsym.
     The BOLD series are tiny images: building the workflows reads their headers only.
     """
     import nibabel as nb
@@ -80,6 +82,19 @@ def _write_skeleton(root):
     (func_dir / 'sub-01_task-rest_desc-confounds_timeseries.tsv').write_text(
         '\n'.join(['\t'.join(columns), *rows]) + '\n',
     )
+
+    # The anatomical reference and the transforms to resample the outputs with.
+    # Building the workflows does not read the transforms, so they are empty.
+    (func_dir / 'sub-01_task-rest_from-boldref_to-T1w_mode-image_desc-coreg_xfm.txt').touch()
+    anat_dir = root / 'sub-01' / 'anat'
+    anat_dir.mkdir()
+    nb.Nifti1Image(np.zeros((4, 4, 4), dtype=np.int16), np.eye(4)).to_filename(
+        anat_dir / 'sub-01_desc-preproc_T1w.nii.gz',
+    )
+    nb.Nifti1Image(np.ones((4, 4, 4), dtype=np.uint8), np.eye(4)).to_filename(
+        anat_dir / 'sub-01_desc-brain_mask.nii.gz',
+    )
+    (anat_dir / 'sub-01_from-T1w_to-MNI152NLin2009cAsym_mode-image_xfm.h5').touch()
     return root
 
 
@@ -113,6 +128,8 @@ def mock_config():
     config.execution.derivatives = {}
     config.execution.bids_filters = None
     config.execution.task_id = None
+    # Output spaces requested by earlier configurations would be kept by init_spaces
+    config.execution.output_spaces = settings.get('execution', {}).get('output_spaces')
     config.execution.output_dir = output_dir
     config.execution.work_dir = work_dir
     config.execution.log_dir = log_dir

@@ -542,6 +542,70 @@ def check_output_spaces(derivs_cache: dict, spaces: SpatialReferences) -> None:
         )
 
 
+def collect_anatomical(
+    derivatives_dataset: Path | BIDSLayout,
+    entities: dict,
+    std_spaces: Iterable[str] = (),
+) -> dict:
+    """Collect the anatomical derivatives that tedana's outputs are resampled with.
+
+    The anatomical reference may have been computed in another session than the run's
+    (e.g., by fMRIPrep, from the T1w image of the first session), and may have a ``run``
+    entity. The run's session and the subject level are searched first, then the other
+    sessions of the run's subject, in alphabetical order.
+
+    Parameters
+    ----------
+    derivatives_dataset : Path | BIDSLayout
+        Path to an fMRIPrep derivatives dataset or a BIDSLayout of it.
+    entities : dict
+        Entities of the run (see :func:`run_entities`).
+    std_spaces : list[str]
+        Names of the standard spaces, e.g., ``MNI152NLin2009cAsym``.
+
+    Returns
+    -------
+    dict
+        ``anat_preproc`` and ``anat_mask``, the anatomical reference and its brain mask,
+        and ``anat2outputspaces_xfm``, the transform to each of ``std_spaces``
+        (``None`` where none was found).
+
+    Examples
+    --------
+    >>> from fmripost_tedana.utils.docs import _write_skeleton
+    >>> from tempfile import mkdtemp
+    >>> root = _write_skeleton(mkdtemp())
+    >>> anat = collect_anatomical(
+    ...     root,
+    ...     {'subject': '01', 'session': None},
+    ...     ['MNI152NLin2009cAsym', 'MNI152NLin6Asym'],
+    ... )
+    >>> Path(anat['anat_preproc']).name
+    'sub-01_desc-preproc_T1w.nii.gz'
+    >>> [Path(xfm).name if xfm else xfm for xfm in anat['anat2outputspaces_xfm']]
+    ['sub-01_from-T1w_to-MNI152NLin2009cAsym_mode-image_xfm.h5', None]
+    """
+    spec = json.loads(load_data.readable('io_spec.json').read_text())['queries']
+    layout = derivatives_dataset
+    if not isinstance(layout, BIDSLayout):
+        layout = BIDSLayout(layout, config=['bids', 'derivatives'], validate=False)
+
+    def _get(query):
+        query = {key: value for key, value in query.items() if key != 'run'}
+        query['subject'] = entities.get('subject')
+        for sessions in ({'session': [entities.get('session'), None]}, {}):
+            found = sorted(layout.get(return_type='filename', **query, **sessions))
+            if found:
+                return found[0]
+
+        return None
+
+    anat = {key: _get(spec['derivatives'][key]) for key in ('anat_preproc', 'anat_mask')}
+    xfm_query = spec['transforms']['anat2mni152nlin6asym']
+    anat['anat2outputspaces_xfm'] = [_get({**xfm_query, 'to': space}) for space in std_spaces]
+    return anat
+
+
 def write_bidsignore(deriv_dir):
     bids_ignore = (
         '*.html',

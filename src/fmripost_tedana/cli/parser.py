@@ -37,11 +37,10 @@ def _build_parser(**kwargs):
     from functools import partial
     from pathlib import Path
 
+    from niworkflows.utils.spaces import OutputReferencesAction
     from packaging.version import Version
 
     from fmripost_tedana.cli.version import check_latest, is_flagged
-
-    # from niworkflows.utils.spaces import OutputReferencesAction
 
     class ToDict(Action):
         def __call__(self, parser, namespace, values, option_string=None):
@@ -186,8 +185,7 @@ def _build_parser(**kwargs):
 
     verstr = f'fMRIPost-tedana v{config.environment.version}'
     currentv = Version(config.environment.version)
-    # Used by the help of --output-spaces, which is disabled for now
-    is_release = not any(  # noqa: F841
+    is_release = not any(
         (currentv.is_devrelease, currentv.is_prerelease, currentv.is_postrelease),
     )
 
@@ -376,22 +374,23 @@ def _build_parser(**kwargs):
             'parts of the resampling workflow (a space delimited list)'
         ),
     )
-    # Disable output spaces until warping works
-    # g_conf.add_argument(
-    #     '--output-spaces',
-    #     nargs='*',
-    #     action=OutputReferencesAction,
-    #     help="""\
-    # Standard and non-standard spaces to resample denoised functional images to. \
-    # Standard spaces may be specified by the form \
-    # ``<SPACE>[:cohort-<label>][:res-<resolution>][...]``, where ``<SPACE>`` is \
-    # a keyword designating a spatial reference, and may be followed by optional, \
-    # colon-separated parameters. \
-    # Non-standard spaces imply specific orientations and sampling grids. \
-    # For further details, please check out \
-    # https://fmriprep.readthedocs.io/en/%s/spaces.html"""
-    #    % (currentv.base_version if is_release else 'latest'),
-    # )
+    g_conf.add_argument(
+        '--output-spaces',
+        nargs='*',
+        action=OutputReferencesAction,
+        help="""\
+Spaces to resample tedana's outputs to. tedana denoises the data in the native \
+BOLD space (``func``), and its outputs are written there by default. \
+``T1w`` (or ``anat``) resamples them to the anatomical space, at the resolution \
+of the BOLD data, and standard spaces may be specified by the form \
+``<SPACE>[:cohort-<label>][:res-<resolution>][...]``, where ``<SPACE>`` is \
+a keyword designating a spatial reference, and may be followed by optional, \
+colon-separated parameters. \
+The transforms to these spaces are read from the fMRIPrep derivatives. \
+For further details, please check out \
+https://fmriprep.readthedocs.io/en/%s/spaces.html"""
+        % (currentv.base_version if is_release else 'latest'),
+    )
     g_conf.add_argument(
         '--dummy-scans',
         required=False,
