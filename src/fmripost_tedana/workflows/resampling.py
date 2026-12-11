@@ -32,8 +32,8 @@ from nipype.pipeline import engine as pe
 #: Outputs of tedana resampled to the output spaces, other than the BOLD series:
 #: 3D maps, with the interpolation they are resampled with
 RESAMPLED_MAPS = {
-    't2star': 'LanczosWindowedSinc',
-    's0': 'LanczosWindowedSinc',
+    't2star': 'Linear',
+    's0': 'Linear',
     'bold_mask': 'MultiLabel',
 }
 

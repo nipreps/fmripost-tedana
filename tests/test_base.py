@@ -211,6 +211,7 @@ def test_init_single_run_wf_output_spaces(monkeypatch):
             assert ds_denoised.inputs.space == space.split('_')[0].removeprefix('space-')
             assert (ds_denoised.inputs.res if res else None) == res
             resample = run_wf.get_node(f'resample_t2star_{target}')
+            assert resample.inputs.interpolation == 'Linear'
             assert [
                 re.search(r'(MNI152NLin6Asym|coreg)', os.path.basename(xfm)).group(1)
                 for xfm in resample.inputs.transforms
@@ -240,6 +241,9 @@ def test_init_single_run_wf_output_spaces(monkeypatch):
         assert run_wf.get_node('ds_nonaggrDenoised_std') is not None
         assert "*fMRIPrep*'s preprocessed BOLD series was denoised" in run_wf.__postdesc__
         assert 'In MNI152NLin2009cAsym, *tedana*' in run_wf.__postdesc__
+        # The interpolation of the maps, and of the series where it is resampled
+        assert 'with linear interpolation (*ANTs*)' in run_wf.__postdesc__
+        assert 'cubic B-spline interpolation' in run_wf.__postdesc__
 
 
 def test_init_single_run_wf_force_resample(monkeypatch):

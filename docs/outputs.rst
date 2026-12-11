@@ -166,6 +166,9 @@ This series, the T2* and S0 maps, and the brain mask are resampled in a single s
 with *fMRIPrep*'s coregistration transform and, for standard spaces,
 its spatial normalization transform; in the anatomical space, they keep the resolution
 of the BOLD data.
+The series is resampled with cubic B-spline interpolation, by *fMRIPrep*'s resampling
+workflow, the T2* and S0 maps with linear interpolation, and the brain mask with
+``MultiLabel`` interpolation (``antsApplyTransforms``), in either case.
 Templates with cohorts (e.g., ``MNIInfant:cohort-1``) are always resampled.
 
 The transforms must be in the *fMRIPrep* derivatives in either case.

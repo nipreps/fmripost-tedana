@@ -506,15 +506,16 @@ def init_single_run_wf(bold_file):
             f"In {_join(from_fmriprep)}, *fMRIPrep*'s preprocessed BOLD series was denoised "
             "with *tedana*'s ICA components, with the same methods, as in *fMRIPost-AROMA*, "
             "and *tedana*'s T2* and S0 maps were resampled to its grid with "
-            f'{transforms_desc}.\n'
+            f'{transforms_desc}, with linear interpolation (*ANTs*).\n'
         )
 
     if resampled:
         workflow.__postdesc__ += (
             f"In {_join(resampled)}, *tedana*'s optimally combined BOLD series, and its T2* "
             'and S0 maps, were resampled from the native BOLD space in a single interpolation '
-            f'step, with {transforms_desc}, and the resampled series was denoised with the same '
-            'methods.\n'
+            f'step, with {transforms_desc} (the series with cubic B-spline interpolation, '
+            'with *fMRIPrep*, and the maps with linear interpolation, with *ANTs*), and the '
+            'resampled series was denoised with the same methods.\n'
         )
 
     return workflow

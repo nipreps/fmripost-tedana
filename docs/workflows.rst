@@ -97,7 +97,7 @@ Resampling to the output spaces
 In the anatomical and standard spaces requested with ``--output-spaces``,
 *fMRIPrep*'s preprocessed BOLD series is denoised with *tedana*'s ICA components,
 as in *fMRIPost-AROMA*, and *tedana*'s T2* and S0 maps are resampled to its grid
-with ``antsApplyTransforms`` (see :ref:`outputs`).
+with ``antsApplyTransforms`` and linear interpolation (see :ref:`outputs`).
 
 With ``--force-resample``, or where *fMRIPrep*'s series is not found,
 *tedana*'s optimally combined BOLD series is resampled with *fMRIPrep*'s own resampling
