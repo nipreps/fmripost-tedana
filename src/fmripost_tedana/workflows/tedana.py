@@ -50,9 +50,9 @@ TABULAR_DERIVATIVES = (
 
 
 def denoising_methods() -> list[str]:
-    """The denoising methods of ``--denoising-method``, or their default."""
+    """The denoising methods of ``--denoising-method`` (each once), or their default."""
     if config.workflow.denoise_method:
-        return list(config.workflow.denoise_method)
+        return list(dict.fromkeys(config.workflow.denoise_method))
 
     return ['orthaggr' if config.workflow.tedort else 'nonaggr']
 

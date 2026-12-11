@@ -261,3 +261,63 @@ def test_tedana_denoise_volume_mismatch(tmp_path):
             mixing=str(tmp_path / 'mixing.tsv'),
             metrics=str(tmp_path / 'metrics.tsv'),
         ).run(cwd=tmp_path)
+
+
+def test_denoise_timeseries_matches_tedana():
+    """nonaggr is tedana's denoising, and orthaggr tedana's with --tedort."""
+    import numpy as np
+    import pandas as pd
+    from tedana.io import denoise_ts
+
+    from fmripost_tedana.interfaces.tedana import denoise_timeseries
+
+    rng = np.random.default_rng(1)
+    n_vols, n_voxels = 60, 50
+    mixing = rng.standard_normal((n_vols, 4))
+    mixing[:, 3] += mixing[:, 0]  # a rejected component that shares variance
+    data = 100 + rng.standard_normal((n_voxels, 4)) @ mixing.T
+    data += 0.1 * rng.standard_normal(data.shape)
+    classification = ['accepted', 'accepted', 'rejected', 'rejected']
+    component_table = pd.DataFrame({'classification': classification})
+    accepted = np.array([c == 'accepted' for c in classification])
+    rejected = ~accepted
+    mask = np.ones(n_voxels, dtype=bool)
+
+    expected = denoise_ts(data, mixing, mask, component_table)[0]
+    denoised = denoise_timeseries(
+        data.T,
+        mixing,
+        rejected=rejected,
+        accepted=accepted,
+        method='nonaggr',
+    )
+    assert np.allclose(denoised.T, expected)
+
+    # tedana --tedort orthogonalizes the rejected components, then denoises as usual
+    orthogonalized = mixing.copy()
+    betas = np.linalg.lstsq(mixing[:, accepted], mixing[:, rejected], rcond=None)[0]
+    orthogonalized[:, rejected] -= mixing[:, accepted] @ betas
+    expected = denoise_ts(data, orthogonalized, mask, component_table)[0]
+    denoised = denoise_timeseries(
+        data.T,
+        mixing,
+        rejected=rejected,
+        accepted=accepted,
+        method='orthaggr',
+    )
+    assert np.allclose(denoised.T, expected)
+
+    # aggr removes more of the signal of the accepted component the rejected one shares
+    aggr = denoise_timeseries(data.T, mixing, rejected=rejected, accepted=accepted, method='aggr')
+    nonaggr = denoise_timeseries(
+        data.T,
+        mixing,
+        rejected=rejected,
+        accepted=accepted,
+        method='nonaggr',
+    )
+    centered = mixing[:, 0] - mixing[:, 0].mean()
+    assert (
+        np.abs(centered @ (aggr - aggr.mean(0))).sum()
+        < np.abs(centered @ (nonaggr - nonaggr.mean(0))).sum()
+    )

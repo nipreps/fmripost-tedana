@@ -210,9 +210,12 @@ def test_init_single_run_wf_output_spaces(monkeypatch):
         assert len(warnings) == 1
         assert 'fmriprep.toml' in warnings[0]
 
-        # MNI152NLin2009cAsym is not in fMRIPrep's derivatives, so it is resampled
+        # MNI152NLin2009cAsym is not in fMRIPrep's derivatives, so it is resampled,
+        # and it is the only space that the template iterator iterates over
         iterator = run_wf.get_node('template_iterator_wf.inputnode')
         assert iterator.inputs.template == ['MNI152NLin2009cAsym']
+        spacesource = run_wf.get_node('template_iterator_wf.spacesource')
+        assert [space for space, _ in spacesource.iterables[1]] == ['MNI152NLin2009cAsym']
         assert [os.path.basename(f) for f in iterator.inputs.anat2std_xfm] == [
             'sub-01_from-T1w_to-MNI152NLin2009cAsym_mode-image_xfm.h5',
         ]
@@ -229,7 +232,8 @@ def test_init_single_run_wf_force_resample(monkeypatch):
     with mock_config():
         _set_output_spaces('T1w MNI152NLin6Asym:res-2', monkeypatch)
         monkeypatch.setattr(config.workflow, 'force_resample', True)
-        monkeypatch.setattr(config.workflow, 'denoise_method', ['aggr', 'orthaggr'])
+        # A method given twice is used once
+        monkeypatch.setattr(config.workflow, 'denoise_method', ['aggr', 'orthaggr', 'aggr'])
         run_wf = init_single_run_wf(collect_bold_files('01')['bold'][0])
 
         anat_wf = run_wf.get_node('tedana_anat_wf')

@@ -902,9 +902,17 @@ def init_resampling(
         template for template in output_spaces['std'] if template not in derived_templates
     ]
     if resampled_templates:
+        from niworkflows.utils.spaces import SpatialReferences
+
         resampled += resampled_templates
+        # The iterator iterates over all of the standard spaces it is given,
+        # so it only gets those that are resampled
+        resampled_spaces = SpatialReferences(
+            [ref for ref in std_refs if ref.fullname in resampled_templates],
+        )
+        resampled_spaces.checkpoint()
         template_iterator_wf = init_template_iterator_wf(
-            spaces=config.workflow.spaces,
+            spaces=resampled_spaces,
             sloppy=config.execution.sloppy,
         )
         template_iterator_wf.inputs.inputnode.template = resampled_templates
