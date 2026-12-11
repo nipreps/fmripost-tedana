@@ -367,14 +367,10 @@ def test_tedana_component_reportlets(tmp_path):
         mixing=str(tmp_path / 'mixing.tsv'),
         metrics=str(tmp_path / 'metrics.tsv'),
         report_mask=str(tmp_path / 'mask.nii.gz'),
-        compress_report=False,
     ).run(cwd=tmp_path)
     svg = Path(result.outputs.out_report).read_text()
-    # The rejected component (C2) is marked as noise
-    assert 'noise' in svg
-    melodic_dir = tmp_path / 'melodic'
-    assert (melodic_dir / 'noise_components.csv').read_text() == '2\n'
-    assert np.loadtxt(melodic_dir / 'melodic_FTmix').shape == (10, 3)
+    # Only the rejected component (C2) is marked
+    assert svg.count('[rejected]') == 1
 
     result = KappaRhoRPT(metrics=str(tmp_path / 'metrics.tsv')).run(cwd=tmp_path)
     svg = Path(result.outputs.out_report).read_text()

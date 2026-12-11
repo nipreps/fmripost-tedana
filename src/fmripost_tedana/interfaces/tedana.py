@@ -551,7 +551,6 @@ class _TedanaComponentsRPTInputSpec(BaseInterfaceInputSpec):
     metrics = File(exists=True, mandatory=True, desc="tedana's ICA component metrics")
     report_mask = File(exists=True, mandatory=True, desc='Brain mask, outlined on the maps')
     out_report = File('tedana_components.svg', usedefault=True, desc='Reportlet file name')
-    compress_report = traits.Bool(True, usedefault=True, desc='Compress the SVG with SVGO')
 
 
 class _ReportletOutputSpec(TraitedSpec):
@@ -561,49 +560,170 @@ class _ReportletOutputSpec(TraitedSpec):
 class TedanaComponentsRPT(SimpleInterface):
     """Plot tedana's ICA components as fMRIPost-AROMA plots its components.
 
-    Each component's z-scored map, time series and power spectrum are plotted with
-    niworkflows' :func:`~niworkflows.viz.utils.plot_melodic_components`, in red if
-    tedana rejected it and in green otherwise. tedana's outputs are written in the
-    layout of a MELODIC directory for it.
+    Each component's z-scored map, time series and power spectrum are plotted,
+    in red if tedana rejected it and in green otherwise.
     """
 
     input_spec = _TedanaComponentsRPTInputSpec
     output_spec = _ReportletOutputSpec
 
     def _run_interface(self, runtime):
-        import numpy as np
+        import nibabel as nb
         import pandas as pd
-        from niworkflows.viz.utils import plot_melodic_components
 
         mixing = pd.read_table(self.inputs.mixing)
         metrics = pd.read_table(self.inputs.metrics).set_index('Component').reindex(mixing.columns)
-        melodic_dir = Path(runtime.cwd, 'melodic')
-        melodic_dir.mkdir(exist_ok=True)
-        Path(melodic_dir, 'melodic_IC.nii.gz').unlink(missing_ok=True)
-        os.symlink(self.inputs.zmaps, melodic_dir / 'melodic_IC.nii.gz')
-
-        timeseries = mixing.to_numpy()
-        np.savetxt(melodic_dir / 'melodic_mix', timeseries)
-        # Power spectra, without the mean, as MELODIC's
-        power = np.abs(np.fft.rfft(timeseries - timeseries.mean(axis=0), axis=0)[1:]) ** 2
-        np.savetxt(melodic_dir / 'melodic_FTmix', power)
-        variance = metrics['variance explained'].to_numpy()
-        np.savetxt(melodic_dir / 'melodic_ICstats', np.column_stack([variance, variance]))
-        rejected = np.flatnonzero(metrics['classification'].to_numpy() == 'rejected') + 1
-        noise_file = melodic_dir / 'noise_components.csv'
-        noise_file.write_text(','.join(str(component) for component in rejected) + '\n')
-
         out_file = os.path.join(runtime.cwd, self.inputs.out_report)
-        plot_melodic_components(
-            melodic_dir=str(melodic_dir),
-            in_file=self.inputs.in_file,
+        plot_components(
+            zmaps=nb.load(self.inputs.zmaps),
+            mixing=mixing.to_numpy(),
+            variance=metrics['variance explained'].to_numpy(),
+            rejected=(metrics['classification'] == 'rejected').to_numpy(),
+            mask=nb.load(self.inputs.report_mask),
+            tr=_repetition_time(self.inputs.in_file),
             out_file=out_file,
-            compress=self.inputs.compress_report,
-            report_mask=self.inputs.report_mask,
-            noise_components_file=str(noise_file) if rejected.size else None,
         )
         self._results['out_report'] = out_file
         return runtime
+
+
+def _repetition_time(bold_file):
+    """Return the repetition time of a BOLD series, in seconds, from its header."""
+    import nibabel as nb
+
+    header = nb.load(bold_file).header
+    tr = float(header.get_zooms()[3])
+    units = header.get_xyzt_units()[-1]
+    return tr / {'msec': 1e3, 'usec': 1e6}.get(units, 1.0)
+
+
+def plot_components(*, zmaps, mixing, variance, rejected, mask, tr, out_file):
+    """Plot ICA components, in the layout of fMRIPost-AROMA's figure of its components.
+
+    This follows niworkflows' :func:`~niworkflows.viz.utils.plot_melodic_components`,
+    but writes each component's label above its maps, where the maps cannot hide it,
+    and leaves the voxels outside the brain transparent.
+
+    Parameters
+    ----------
+    zmaps : :obj:`nibabel.Nifti1Image`
+        The 4D z-scored maps of the components.
+    mixing : (T, C) array
+        The time series of the components.
+    variance : (C,) array
+        The percentage of the variance that each component explains.
+    rejected : (C,) array of bool
+        Whether each component was rejected.
+    mask : :obj:`nibabel.Nifti1Image`
+        The brain mask, outlined on the maps.
+    tr : float
+        The repetition time, in seconds.
+    out_file : str
+        The SVG file to write.
+    """
+    import matplotlib as mpl
+
+    mpl.use('Agg')
+    import matplotlib.pyplot as plt
+    import numpy as np
+    from matplotlib.gridspec import GridSpec
+    from matplotlib.transforms import offset_copy
+    from nilearn.plotting import cm
+    from niworkflows.viz.utils import transform_to_2d
+
+    mask_data = np.asanyarray(mask.dataobj) > 0
+    mask_slices = [transform_to_2d(mask_data.astype(float), axis) for axis in range(3)]
+    data = zmaps.get_fdata()
+    if data.ndim == 3:
+        data = data[..., np.newaxis]
+
+    n_volumes, n_components = mixing.shape
+    timeseries = mixing - mixing.mean(axis=0)
+    # Power spectra, without the mean
+    power = np.abs(np.fft.rfft(timeseries, axis=0)[1:]) ** 2
+    frequencies = np.fft.rfftfreq(n_volumes, d=tr)[1:]
+    times = np.arange(n_volumes) * tr
+
+    n_rows = (n_components + 1) // 2
+    fig = plt.figure(figsize=(6.5 * 1.5, n_rows * 0.85))
+    grid = GridSpec(
+        n_rows * 2,
+        9,
+        figure=fig,
+        width_ratios=[1, 1, 1, 4, 0.001, 1, 1, 1, 4],
+        height_ratios=[1.1, 1] * n_rows,
+        hspace=0.5,
+    )
+    above = offset_copy(fig.transFigure, fig=fig, y=2, units='points')
+    for component in range(n_components):
+        col = component % 2
+        row = (component // 2) * 2
+        color = '#E8384F' if rejected[component] else '#69A00A'
+        for axis in range(3):
+            ax = fig.add_subplot(grid[row : row + 2, axis + col * 5])
+            # Outside the brain is transparent, not white
+            sl = np.ma.masked_where(
+                mask_slices[axis] == 0,
+                transform_to_2d(data[..., component] * mask_data, axis),
+            )
+            vmax = max(np.abs(sl).max(), 1e-12)
+            ax.imshow(
+                sl,
+                vmin=-vmax,
+                vmax=vmax,
+                cmap=cm.cold_white_hot,
+                interpolation='nearest',
+            )
+            ax.contour(mask_slices[axis], levels=[0.5], colors='k', linewidths=0.5)
+            ax.set_axis_off()
+
+        # Above the three maps, drawn after all the axes, so that no map hides it
+        slot = grid[row : row + 2, col * 5].get_position(fig)
+        fig.text(
+            slot.x0,
+            slot.y1,
+            (
+                f'C{component + 1}{" [rejected]" * bool(rejected[component])}: '
+                f'Tot. var. expl. {variance[component]:.2g}%'
+            ),
+            transform=above,
+            fontsize=7,
+            ha='left',
+            va='bottom',
+            color=color,
+        )
+
+        ax_time = fig.add_subplot(grid[row, 3 + col * 5])
+        ax_time.plot(
+            times,
+            timeseries[:, component],
+            linewidth=min(200 / n_volumes, 1.0),
+            color=color,
+        )
+        ax_time.set_xlim(0, n_volumes * tr)
+        ax_power = fig.add_subplot(grid[row + 1, 3 + col * 5])
+        ax_power.plot(
+            frequencies,
+            power[:, component],
+            linewidth=min(100 / len(frequencies), 1.0),
+            color=color,
+        )
+        ax_power.set_xlim(frequencies[0], frequencies[-1])
+        for ax in (ax_time, ax_power):
+            ax.yaxis.set_visible(False)
+            ax.tick_params(axis='both', which='major', pad=0, labelsize=6, labelcolor=color)
+            for spine in ax.spines.values():
+                spine.set_visible(False)
+
+    fig.savefig(
+        out_file,
+        dpi=300,
+        format='svg',
+        transparent=True,
+        bbox_inches='tight',
+        pad_inches=0.01,
+    )
+    plt.close(fig)
 
 
 class _KappaRhoRPTInputSpec(BaseInterfaceInputSpec):
@@ -647,13 +767,10 @@ class KappaRhoRPT(SimpleInterface):
                 label=f'{classification.capitalize()} ({len(group)})',
             )
 
-        ax.set_xscale('log')
-        ax.set_yscale('log')
-        # Plain tick labels, at 1, 2 and 5 times powers of ten
-        for axis in (ax.xaxis, ax.yaxis):
-            axis.set_major_locator(mpl.ticker.LogLocator(subs=(1, 2, 5)))
-            axis.set_major_formatter(mpl.ticker.FormatStrFormatter('%g'))
-            axis.set_minor_formatter(mpl.ticker.NullFormatter())
+        # Linear axes from zero, with plain tick labels
+        ax.set_xlim(left=0)
+        ax.set_ylim(bottom=0)
+        ax.ticklabel_format(style='plain', useOffset=False)
 
         ax.set_xlabel('Kappa (TE-dependence)')
         ax.set_ylabel('Rho (TE-independence)')
