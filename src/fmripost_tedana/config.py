@@ -580,7 +580,8 @@ class workflow(_Config):
     """Configure the particular execution graph of this workflow."""
 
     ignore = None
-    """Ignore particular steps for *fMRIPost-tedana*."""
+    """Ignore particular steps for *fMRIPost-tedana* (``slicetiming`` and/or
+    ``fmap-jacobian``), when the echoes are preprocessed from the raw data."""
     cifti_output = None
     """Generate HCP Grayordinates, accepts either ``'91k'`` (default) or ``'170k'``."""
     dummy_scans = None
@@ -613,7 +614,9 @@ class workflow(_Config):
     force = None
     """Force particular steps for *fMRIPost-tedana*. With ``resample``, denoise tedana's
     optimally combined data, resampled to each target space, instead of fMRIPrep's
-    preprocessed data in that space."""
+    preprocessed data in that space. With ``fmap-jacobian``, modulate the echoes
+    preprocessed from the raw data by the Jacobian of the distortion, whatever the
+    field map."""
     png_cmap = 'coolwarm'
     """Colormap for the figures of tedana's report."""
 

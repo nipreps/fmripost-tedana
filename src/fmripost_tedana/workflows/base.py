@@ -321,6 +321,8 @@ def init_single_run_wf(bold_file):
     from fmripost_tedana.utils.bids import (
         collect_derivatives,
         collect_echoes,
+        collect_raw_echoes,
+        dataset_root,
         drop_echo,
         fmriprep_combination_warnings,
         get_echo_times,
@@ -384,15 +386,48 @@ def init_single_run_wf(bold_file):
         if len(echo_files) > 1:
             break
 
-    if len(echo_files) < 2:
+    # Without them, the raw echoes are preprocessed with the transforms of the first
+    # derivatives dataset that has fMRIPrep's head-motion transforms of the run
+    raw_echoes = []
+    if len(echo_files) < 2 and config.execution.derivatives:
+        raw_echoes = collect_raw_echoes(config.execution.layout, entities)
+        for derivatives_dataset in derivatives_datasets:
+            echo_cache = collect_derivatives(
+                raw_dataset=None,
+                derivatives_dataset=derivatives_dataset,
+                entities=entities,
+                fieldmap_id=None,
+                allow_multiple=False,
+                spaces=None,
+            )
+            if echo_cache['bold_hmc']:
+                break
+
+    if len(raw_echoes) > 1 and not echo_cache['bold_hmc']:
+        raise ValueError(
+            f"fMRIPrep's preprocessed echoes of {os.path.basename(name_source)} were not "
+            'found, and neither were its head-motion transforms, to preprocess the raw '
+            'echoes with. Run fMRIPrep with --me-output-echos, or keep its transforms.'
+        )
+
+    if len(echo_files) < 2 and len(raw_echoes) < 2:
         raise ValueError(
             f'tedana needs the preprocessed echoes of a multi-echo run, but {len(echo_files)} '
             f'were found for {os.path.basename(name_source)}. '
-            'Run fMRIPrep with --me-output-echos to write them.'
+            'Run fMRIPrep with --me-output-echos to write them, or give the raw dataset '
+            "and fMRIPrep's derivatives (--derivatives) to preprocess the raw echoes."
         )
 
+    if raw_echoes and len(echo_files) < 2:
+        echo_files = raw_echoes
+        functional_cache['bold_raw'] = raw_echoes
+    else:
+        raw_echoes = []
+        functional_cache['bold_echos'] = echo_files
+
     if len(derivatives_datasets) > 1:
-        # The mask and confounds must come from the same preprocessing as the echoes
+        # The mask, confounds and transforms must come from the same preprocessing
+        # as the echoes
         echo_cache = collect_derivatives(
             raw_dataset=None,
             derivatives_dataset=derivatives_dataset,
@@ -401,10 +436,15 @@ def init_single_run_wf(bold_file):
             allow_multiple=False,
             spaces=None,
         )
-        for key in ('bold_mask_native', 'bold_confounds', 'boldref2anat'):
+        for key in (
+            'bold_mask_native',
+            'bold_confounds',
+            'boldref2anat',
+            'bold_hmc',
+            'boldref2fmap',
+        ):
             functional_cache[key] = echo_cache[key]
 
-    functional_cache['bold_echos'] = echo_files
     if not functional_cache['bold_mask_native']:
         raise ValueError(f'No brain mask in the native BOLD space found for {name_source}.')
 
@@ -450,9 +490,26 @@ def init_single_run_wf(bold_file):
         mem_gb=_tedana_mem_gb(echo_files),
         native_outputs=output_spaces['native'],
     )
-    tedana_wf.inputs.inputnode.echo_files = echo_files
     tedana_wf.inputs.inputnode.bold_mask = functional_cache['bold_mask_native']
     workflow.add_nodes([tedana_wf])
+    run_warnings = []
+    if raw_echoes:
+        run_warnings += init_echo_preproc(
+            workflow,
+            tedana_wf,
+            functional_cache=functional_cache,
+            derivatives_dataset=derivatives_dataset,
+            entities=entities,
+            echo_files=echo_files,
+            skip_vols=skip_vols,
+        )
+    else:
+        tedana_wf.inputs.inputnode.echo_files = echo_files
+
+    for warning in run_warnings:
+        config.loggers.workflow.warning(f'{os.path.basename(name_source)}: {warning}.')
+
+    tedana_wf.inputs.inputnode.warnings = [f'{warning}.' for warning in run_warnings]
     init_carpetplots(
         workflow,
         tedana_wf,
@@ -472,7 +529,7 @@ def init_single_run_wf(bold_file):
         output_spaces,
     )
     if target_bold:
-        root = getattr(derivatives_dataset, 'root', derivatives_dataset)
+        root = dataset_root(derivatives_dataset)
         warnings = fmriprep_combination_warnings(
             root,
             entities['subject'],
@@ -483,7 +540,8 @@ def init_single_run_wf(bold_file):
         for warning in warnings:
             config.loggers.workflow.warning(f'{os.path.basename(name_source)}: {warning}.')
 
-        tedana_wf.inputs.inputnode.warnings = [f'{warning}.' for warning in warnings]
+        run_warnings += warnings
+        tedana_wf.inputs.inputnode.warnings = [f'{warning}.' for warning in run_warnings]
 
     from_fmriprep, resampled = init_resampling(
         workflow,
@@ -661,6 +719,166 @@ def check_resampling_inputs(functional_cache: dict, output_spaces: dict) -> None
     ]
     if missing:
         raise ValueError(f'Not found for the output spaces: {", ".join(missing)}.')
+
+
+def init_echo_preproc(
+    workflow,
+    tedana_wf,
+    *,
+    functional_cache,
+    derivatives_dataset,
+    entities,
+    echo_files,
+    skip_vols,
+):
+    """Preprocess the raw echoes of a run with fMRIPrep's transforms, for tedana.
+
+    Each echo is slice-timing corrected (unless ``--ignore slicetiming``), and
+    resampled to fMRIPrep's BOLD reference with its head-motion transforms and,
+    if fMRIPrep corrected the run's distortions with a field map, that field map
+    (see :func:`~fmripost_tedana.workflows.echoes.init_echo_preproc_wf`).
+    As in fMRIPrep, the intensities are modulated by the Jacobian of the distortion
+    for field maps from EPI images with opposite phase encoding (PEPOLAR),
+    with ``--force fmap-jacobian`` for all, and with ``--ignore fmap-jacobian`` for none.
+
+    Returns the warnings about differences from fMRIPrep's preprocessing of the run.
+    """
+    import nibabel as nb
+    from bids.layout import parse_file_entities
+    from fmriprep.utils.misc import estimate_bold_mem_usage
+
+    from fmripost_tedana.utils.bids import (
+        collect_fieldmap,
+        dataset_root,
+        fmriprep_run_provenance,
+        fmriprep_settings,
+    )
+    from fmripost_tedana.workflows.echoes import init_echo_preproc_wf, slice_timing_reference
+
+    # As fMRIPrep, which refuses echoes of different shapes
+    shapes = {os.path.basename(f): nb.load(f).shape for f in echo_files}
+    if len(set(shapes.values())) != 1:
+        raise ValueError(
+            'The raw echoes have different shapes: '
+            + ', '.join(f'{name} {shape}' for name, shape in shapes.items())
+        )
+
+    ignore = set(config.workflow.ignore or ())
+    force = set(config.workflow.force or ())
+    metadata = _bold_metadata(echo_files[0])
+    slice_timing = bool(metadata.get('SliceTiming')) and 'slicetiming' not in ignore
+    provenance = fmriprep_run_provenance(
+        derivatives_dataset,
+        entities,
+        hmc_xfm=functional_cache['bold_hmc'],
+    )
+
+    fieldmap_id, fieldmap = None, {'coeffs': [], 'pepolar': False}
+    if functional_cache.get('boldref2fmap'):
+        fieldmap_id = parse_file_entities(functional_cache['boldref2fmap'])['to']
+        fieldmap = collect_fieldmap(derivatives_dataset, entities, fieldmap_id)
+        if not fieldmap['coeffs']:
+            raise ValueError(
+                f'fMRIPrep corrected the distortions of {os.path.basename(echo_files[0])} '
+                f'with the field map {fieldmap_id}, but its coefficients were not found.'
+            )
+
+    # The readout time fMRIPrep used when the metadata have none
+    fallback_readout_time = None
+    if fieldmap_id:
+        fallbacks = fmriprep_settings(
+            dataset_root(derivatives_dataset),
+            entities['subject'],
+            'workflow',
+            'fallback_total_readout_time',
+        ) - {None}
+        if len(fallbacks) > 1:
+            raise ValueError(
+                "fMRIPrep's configuration files have different fallback readout times "
+                f'({", ".join(sorted(map(str, fallbacks)))}), so which applies to '
+                f'{os.path.basename(echo_files[0])} is unknown.'
+            )
+
+        fallback_readout_time = fallbacks.pop() if fallbacks else None
+
+    jacobian = bool(fieldmap_id) and 'fmap-jacobian' not in ignore
+    jacobian = jacobian and ('fmap-jacobian' in force or fieldmap['pepolar'])
+
+    warnings = []
+    tzero = None
+    if slice_timing:
+        tzero = slice_timing_reference(metadata, config.workflow.slice_time_ref)
+
+    if provenance['slice_timing_corrected'] is not None:
+        fmriprep_stc = provenance['slice_timing_corrected']
+        if fmriprep_stc != slice_timing:
+            warnings.append(
+                f'fMRIPrep {"did" if fmriprep_stc else "did not"} correct the run for slice '
+                f'timing, but the raw echoes {"were" if slice_timing else "were not"}, '
+                "so tedana's inputs differ from fMRIPrep's preprocessed data "
+                '(see --ignore slicetiming)'
+            )
+        elif slice_timing and provenance['start_time'] is not None:
+            if abs(float(provenance['start_time']) - tzero) > 5e-4:
+                warnings.append(
+                    f'fMRIPrep corrected the run for slice timing to {provenance["start_time"]}s, '
+                    f'but the raw echoes were corrected to {tzero}s (see --slice-time-ref)'
+                )
+
+    if provenance['fieldmaps'] and not fieldmap_id:
+        warnings.append(
+            "fMRIPrep's derivatives list a field map among the sources of the run "
+            f'({", ".join(os.path.basename(source) for source in provenance["fieldmaps"])}), '
+            "but not fMRIPrep's transform from the BOLD reference to a field map, "
+            'so the raw echoes were not corrected for distortions'
+        )
+
+    echo_wf = init_echo_preproc_wf(
+        echo_files=echo_files,
+        metadata=metadata,
+        slice_timing=slice_timing,
+        fieldmap_id=fieldmap_id,
+        jacobian=jacobian,
+        slice_time_ref=config.workflow.slice_time_ref,
+        fallback_readout_time=fallback_readout_time,
+        mem_gb=estimate_bold_mem_usage(echo_files[0])[1],
+        omp_nthreads=config.nipype.omp_nthreads,
+    )
+    inputs = echo_wf.inputs.inputnode
+    # fMRIPrep's brain mask is on the grid of its BOLD reference
+    inputs.bold_ref = functional_cache['bold_mask_native']
+    inputs.hmc_xfm = functional_cache['bold_hmc']
+    inputs.skip_vols = skip_vols
+    if fieldmap_id:
+        inputs.boldref2fmap_xfm = functional_cache['boldref2fmap']
+        inputs.fmap_coeff = fieldmap['coeffs']
+
+    workflow.connect([(echo_wf, tedana_wf, [('outputnode.echo_files', 'inputnode.echo_files')])])
+
+    steps = []
+    if slice_timing:
+        steps.append(
+            f'slice-timing corrected to {tzero:0.3g}s ({config.workflow.slice_time_ref:g} of '
+            'the slice acquisition range) with `3dTshift` from AFNI [@afni, RRID:SCR_005927]'
+        )
+
+    resampling = (
+        "resampled to *fMRIPrep*'s BOLD reference in a single step, with cubic B-spline "
+        "interpolation, with *fMRIPrep*'s head-motion transforms"
+    )
+    if fieldmap_id:
+        resampling += (
+            ' and its susceptibility distortion correction, with the field map '
+            f'{"with" if jacobian else "without"} Jacobian modulation'
+        )
+
+    steps.append(resampling)
+    workflow.__desc__ += (
+        "*fMRIPrep*'s preprocessed echoes were not available, so the raw BOLD series of "
+        f'each echo was {" and ".join(steps)}, as *fMRIPrep* preprocesses the echoes it '
+        'writes.\n'
+    )
+    return warnings
 
 
 def init_carpetplots(

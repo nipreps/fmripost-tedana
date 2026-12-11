@@ -127,6 +127,27 @@ def _build_parser(**kwargs):
 
         return number
 
+    def _slice_time_ref(value):
+        """Check ``--slice-time-ref``, as fMRIPrep does."""
+        if value == 'start':
+            return 0.0
+
+        if value == 'middle':
+            return 0.5
+
+        try:
+            number = float(value)
+        except ValueError:
+            raise parser.error(
+                f'--slice-time-ref must be "start", "middle" or a number between 0 and 1. '
+                f'Received {value}.'
+            ) from None
+
+        if not 0 <= number <= 1:
+            raise parser.error(f'--slice-time-ref must be between 0 and 1. Received {value}.')
+
+        return number
+
     def _to_gb(value):
         scale = {'G': 1, 'T': 10**3, 'M': 1e-3, 'K': 1e-6, 'B': 1e-9}
         digits = ''.join([c for c in value if c.isdigit()])
@@ -367,11 +388,29 @@ def _build_parser(**kwargs):
         required=False,
         action='store',
         nargs='+',
-        default=['fieldmaps'],
-        choices=['fieldmaps', 'slicetiming', 'fmap-jacobian'],
+        default=[],
+        choices=['slicetiming', 'fmap-jacobian'],
         help=(
             'Ignore selected aspects of the input dataset to disable corresponding '
-            'parts of the resampling workflow (a space delimited list)'
+            'parts of the workflow (a space delimited list). These apply when the echoes '
+            "are preprocessed from the raw data, without fMRIPrep's preprocessed echoes "
+            '(from --me-output-echos).\n'
+            ' * slicetiming: Do not correct the echoes for slice timing.\n'
+            ' * fmap-jacobian: Do not modulate the intensities of the echoes by the '
+            'Jacobian of the distortion, when correcting distortions.'
+        ),
+    )
+    g_conf.add_argument(
+        '--slice-time-ref',
+        required=False,
+        action='store',
+        default=None,
+        type=_slice_time_ref,
+        help=(
+            'The time of the reference slice to correct BOLD values to, as a fraction of '
+            'acquisition time. 0 indicates the start, 0.5 the midpoint, and 1 the end of '
+            'acquisition. The alias `start` corresponds to 0, and `middle` to 0.5. '
+            'The default value is 0.5, as in fMRIPrep.'
         ),
     )
     g_conf.add_argument(
@@ -398,10 +437,14 @@ https://fmriprep.readthedocs.io/en/%s/spaces.html"""
         action='store',
         nargs='+',
         default=[],
-        choices=['resample'],
+        choices=['resample', 'fmap-jacobian'],
         help=(
             'Force selected processing choices, overriding automatic selections '
             '(a space delimited list).\n'
+            ' * fmap-jacobian: Modulate the intensities of the echoes by the Jacobian of the '
+            'distortion, when they are preprocessed from the raw data, whatever the field '
+            'map. By default, as in fMRIPrep, they are only modulated for field maps from EPI '
+            'images with opposite phase encoding (PEPOLAR).\n'
             " * resample: Resample tedana's optimally combined data to each target space of "
             "--output-spaces, and denoise them there, instead of denoising fMRIPrep's "
             'preprocessed data in that space. Without it, only the target spaces that lack '
@@ -811,6 +854,12 @@ def parse_args(args=None, namespace=None):
         parser.error(
             'The selected working directory is a subdirectory of the input BIDS folder. '
             'Please modify the output path.'
+        )
+
+    if 'fmap-jacobian' in set(config.workflow.force or ()) & set(config.workflow.ignore or ()):
+        parser.error(
+            'Cannot force and ignore fieldmap Jacobian correction. '
+            'Remove `fmap-jacobian` from either the `--force` or the `--ignore` option.'
         )
 
     # Validate raw inputs if running in raw+derivatives mode.

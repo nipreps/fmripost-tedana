@@ -307,9 +307,16 @@ def collect_derivatives(
             item = layout.get(return_type='filename', **query)
             if k == 'boldref2fmap' and fieldmap_id is None:
                 # Without the field map's ID, the query also matches coregistration
-                # transforms that have no desc entity (e.g., from-boldref_to-T1w)
-                anat_targets = listify(spec['transforms']['boldref2anat']['to'])
-                item = [f for f in item if parse_file_entities(f).get('to') not in anat_targets]
+                # transforms that have no desc entity (e.g., from-boldref_to-T1w), and
+                # transforms to the reference of a session or subject
+                not_fmaps = {
+                    *listify(spec['transforms']['boldref2anat']['to']),
+                    'boldref',
+                    'run',
+                    'session',
+                    'subject',
+                }
+                item = [f for f in item if parse_file_entities(f).get('to') not in not_fmaps]
 
             if not item:
                 derivs_cache[k] = None
@@ -698,6 +705,229 @@ def collect_target_bold(
         return None
 
     return {'bold': bold[0], 'mask': mask[0]}
+
+
+def dataset_root(dataset: Path | str | BIDSLayout) -> Path:
+    """Return the root folder of a dataset given as a path or a BIDSLayout.
+
+    A path's own ``root`` attribute is the root of the file system, not the dataset's.
+
+    Examples
+    --------
+    >>> dataset_root('/data/derivatives')
+    PosixPath('/data/derivatives')
+    """
+    if isinstance(dataset, BIDSLayout):
+        return Path(dataset.root)
+
+    return Path(dataset)
+
+
+def collect_raw_echoes(raw_dataset: Path | BIDSLayout, entities: dict) -> list[str]:
+    """Collect the raw BOLD series of each echo of a run, in echo order.
+
+    Examples
+    --------
+    >>> import json
+    >>> from tempfile import mkdtemp
+    >>> root = Path(mkdtemp())
+    >>> _ = (root / 'dataset_description.json').write_text(
+    ...     json.dumps({'Name': 'raw', 'BIDSVersion': '1.10.0'}),
+    ... )
+    >>> (root / 'sub-01' / 'func').mkdir(parents=True)
+    >>> for echo in (2, 1, 3):
+    ...     (root / 'sub-01' / 'func' / f'sub-01_task-rest_echo-{echo}_bold.nii.gz').touch()
+    >>> entities = run_entities('sub-01/func/sub-01_task-rest_echo-1_bold.nii.gz')
+    >>> for echo_file in collect_raw_echoes(root, entities):
+    ...     print(Path(echo_file).name)
+    sub-01_task-rest_echo-1_bold.nii.gz
+    sub-01_task-rest_echo-2_bold.nii.gz
+    sub-01_task-rest_echo-3_bold.nii.gz
+    """
+    spec = json.loads(load_data.readable('io_spec.json').read_text())['queries']['raw']
+    return collect_echoes(raw_dataset, entities, spec={**spec['bold_raw'], 'echo': '*'})
+
+
+def collect_fieldmap(
+    derivatives_dataset: Path | BIDSLayout,
+    entities: dict,
+    fieldmap_id: str,
+) -> dict:
+    """Collect the B-spline coefficients of a field map that fMRIPrep estimated.
+
+    fMRIPrep writes them in the ``fmap`` folder of the session, or of the subject,
+    as ``*_fmapid-<fieldmap_id>_desc-coeff[<n>]_fieldmap.nii.gz``.
+
+    Parameters
+    ----------
+    derivatives_dataset : Path | BIDSLayout
+        Path to the fMRIPrep derivatives dataset or a BIDSLayout of it.
+    entities : dict
+        Entities of the run (see :func:`run_entities`).
+    fieldmap_id : str
+        The field map's ID, the ``to`` entity of fMRIPrep's transform from the BOLD
+        reference to the field map.
+
+    Returns
+    -------
+    dict
+        ``coeffs``, the coefficient files (empty if none are found), and ``pepolar``,
+        whether the field map was estimated from EPI images with opposite phase encoding
+        (from the sources in its sidecars).
+
+    Examples
+    --------
+    >>> import json
+    >>> from tempfile import mkdtemp
+    >>> root = Path(mkdtemp())
+    >>> fmap_dir = root / 'sub-01' / 'fmap'
+    >>> fmap_dir.mkdir(parents=True)
+    >>> (fmap_dir / 'sub-01_fmapid-auto00000_desc-coeff_fieldmap.nii.gz').touch()
+    >>> _ = (fmap_dir / 'sub-01_fmapid-auto00000_desc-preproc_fieldmap.json').write_text(
+    ...     json.dumps({'RawSources': ['sub-01/fmap/sub-01_dir-AP_epi.nii.gz']}),
+    ... )
+    >>> found = collect_fieldmap(root, {'subject': '01', 'session': None}, 'auto00000')
+    >>> [Path(coeff).name for coeff in found['coeffs']], found['pepolar']
+    (['sub-01_fmapid-auto00000_desc-coeff_fieldmap.nii.gz'], True)
+    >>> collect_fieldmap(root, {'subject': '01'}, 'auto00001')
+    {'coeffs': [], 'pepolar': False}
+    """
+    root = dataset_root(derivatives_dataset)
+    subject_dir = root / f'sub-{entities["subject"]}'
+    fmap_dirs = [subject_dir / 'fmap']
+    if entities.get('session'):
+        fmap_dirs.insert(0, subject_dir / f'ses-{entities["session"]}' / 'fmap')
+
+    coeff_pattern = re.compile(
+        rf'_fmapid-{re.escape(fieldmap_id)}_desc-coeff[0-9]*_fieldmap\.nii(\.gz)?$',
+    )
+    for fmap_dir in fmap_dirs:
+        files = sorted(fmap_dir.glob(f'*_fmapid-{fieldmap_id}_*'))
+        coeffs = [str(f) for f in files if coeff_pattern.search(f.name)]
+        if coeffs:
+            break
+    else:
+        return {'coeffs': [], 'pepolar': False}
+
+    sources = []
+    for sidecar in (f for f in files if f.suffix == '.json'):
+        metadata = json.loads(sidecar.read_text())
+        sources += listify(metadata.get('RawSources', [])) + listify(metadata.get('Sources', []))
+
+    pepolar = any(re.search(r'_epi\.nii(\.gz)?$', str(source)) for source in sources)
+    return {'coeffs': coeffs, 'pepolar': pepolar}
+
+
+def fmriprep_run_provenance(
+    derivatives_dataset: Path | BIDSLayout,
+    entities: dict,
+    hmc_xfm: str | None = None,
+) -> dict:
+    """Read how fMRIPrep preprocessed a run, from the sidecars of its derivatives.
+
+    Parameters
+    ----------
+    derivatives_dataset : Path | BIDSLayout
+        Path to the fMRIPrep derivatives dataset or a BIDSLayout of it.
+    entities : dict
+        Entities of the run (see :func:`run_entities`).
+    hmc_xfm : str | None
+        fMRIPrep's head-motion transforms of the run.
+
+    Returns
+    -------
+    dict
+        ``slice_timing_corrected`` and ``start_time``, from the sidecar of any of
+        fMRIPrep's preprocessed BOLD series of the run (None if none is found),
+        and ``fieldmaps``, the field maps that these sidecars, or that of the
+        head-motion transforms, list among their sources.
+
+    Examples
+    --------
+    >>> import json
+    >>> from fmripost_tedana.utils.docs import _write_skeleton
+    >>> from tempfile import mkdtemp
+    >>> root = _write_skeleton(mkdtemp())
+    >>> entities = run_entities('sub-01/func/sub-01_task-rest_bold.nii.gz')
+    >>> fmriprep_run_provenance(root, entities)
+    {'slice_timing_corrected': None, 'start_time': None, 'fieldmaps': []}
+    >>> sidecar = root / 'sub-01' / 'func' / 'sub-01_task-rest_space-T1w_desc-preproc_bold.json'
+    >>> _ = sidecar.write_text(json.dumps({
+    ...     'SliceTimingCorrected': True,
+    ...     'StartTime': 0.75,
+    ...     'Sources': ['bids::sub-01/fmap/sub-01_fmapid-auto00000_desc-preproc_fieldmap.nii.gz'],
+    ... }))
+    >>> fmriprep_run_provenance(root, entities)  # doctest: +NORMALIZE_WHITESPACE
+    {'slice_timing_corrected': True, 'start_time': 0.75,
+     'fieldmaps': ['bids::sub-01/fmap/sub-01_fmapid-auto00000_desc-preproc_fieldmap.nii.gz']}
+    """
+    layout = derivatives_dataset
+    if not isinstance(layout, BIDSLayout):
+        layout = BIDSLayout(layout, config=['bids', 'derivatives'], validate=False)
+
+    sidecars = layout.get(
+        return_type='filename',
+        **entities,
+        datatype='func',
+        echo=None,
+        part=['mag', None],
+        desc='preproc',
+        suffix='bold',
+        extension='.json',
+    )
+    if hmc_xfm:
+        sidecars.append(re.sub(r'\.txt$', '.json', str(hmc_xfm)))
+
+    provenance = {'slice_timing_corrected': None, 'start_time': None, 'fieldmaps': []}
+    for sidecar in sidecars:
+        if not Path(sidecar).is_file():
+            continue
+
+        metadata = json.loads(Path(sidecar).read_text())
+        if provenance['slice_timing_corrected'] is None and 'SliceTimingCorrected' in metadata:
+            provenance['slice_timing_corrected'] = bool(metadata['SliceTimingCorrected'])
+            provenance['start_time'] = metadata.get('StartTime')
+
+        for source in listify(metadata.get('Sources', [])):
+            if '/fmap/' in source and source not in provenance['fieldmaps']:
+                provenance['fieldmaps'].append(source)
+
+    return provenance
+
+
+def fmriprep_settings(derivatives_root: Path | str, subject: str, section: str, key: str):
+    r"""Read one of fMRIPrep's settings from its configuration files.
+
+    Returns the distinct values found in ``sub-<label>/log/*/fmriprep.toml``
+    (files that cannot be read are skipped), as a set.
+
+    Examples
+    --------
+    >>> from tempfile import mkdtemp
+    >>> root = Path(mkdtemp())
+    >>> log_dir = root / 'sub-01' / 'log' / '20240101-000000_abc'
+    >>> log_dir.mkdir(parents=True)
+    >>> _ = (log_dir / 'fmriprep.toml').write_text(
+    ...     '[workflow]\nfallback_total_readout_time = 0.05\n',
+    ... )
+    >>> fmriprep_settings(root, '01', 'workflow', 'fallback_total_readout_time')
+    {0.05}
+    >>> fmriprep_settings(root, '01', 'workflow', 'me_t2s_fit_method')
+    {None}
+    """
+    import tomllib
+
+    values = set()
+    for config_file in sorted(Path(derivatives_root).glob(f'sub-{subject}/log/*/fmriprep.toml')):
+        try:
+            with open(config_file, 'rb') as f:
+                fmriprep_config = tomllib.load(f)
+        except (OSError, tomllib.TOMLDecodeError):
+            continue
+
+        values.add(fmriprep_config.get(section, {}).get(key))
+
+    return values
 
 
 def fmriprep_combination_warnings(

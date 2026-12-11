@@ -117,11 +117,46 @@ def test_force(tmp_path):
     """--force takes fMRIPrep's form, with the choices of fMRIPost-tedana."""
     assert _parse(tmp_path).force == []
     assert _parse(tmp_path, '--force', 'resample').force == ['resample']
+    assert _parse(tmp_path, '--force', 'resample', 'fmap-jacobian').force == [
+        'resample',
+        'fmap-jacobian',
+    ]
     with pytest.raises(SystemExit):
         _parse(tmp_path, '--force', 'bbr')
 
     with pytest.raises(SystemExit):
         _parse(tmp_path, '--force-resample')
+
+
+def test_ignore(tmp_path):
+    """--ignore takes fMRIPrep's form, with the steps fMRIPost-tedana can apply."""
+    assert _parse(tmp_path).ignore == []
+    assert _parse(tmp_path, '--ignore', 'slicetiming', 'fmap-jacobian').ignore == [
+        'slicetiming',
+        'fmap-jacobian',
+    ]
+    with pytest.raises(SystemExit):
+        _parse(tmp_path, '--ignore', 'fieldmaps')
+
+
+@pytest.mark.parametrize(
+    ('value', 'expected'),
+    [('start', 0.0), ('middle', 0.5), ('0.25', 0.25), ('1', 1.0)],
+)
+def test_slice_time_ref(tmp_path, value, expected):
+    assert _parse(tmp_path, '--slice-time-ref', value).slice_time_ref == expected
+
+
+@pytest.mark.parametrize('value', ['end', '-0.1', '1.5'])
+def test_slice_time_ref_invalid(tmp_path, value):
+    with pytest.raises(SystemExit):
+        _parse(tmp_path, '--slice-time-ref', value)
+
+
+def test_force_and_ignore_jacobian(tmp_path, restore_config):
+    """The Jacobian cannot be both forced and ignored, as in fMRIPrep."""
+    with pytest.raises(SystemExit):
+        _config_parse(tmp_path, '--force', 'fmap-jacobian', '--ignore', 'fmap-jacobian')
 
 
 @pytest.mark.parametrize(
@@ -250,7 +285,7 @@ def test_explicit_dests(tmp_path):
         'ignore',
     }
     # Defaults are restored after the second parse
-    assert parser.get_default('ignore') == ['fieldmaps']
+    assert parser.get_default('ignore') == []
     assert parser.get_default('work_dir') is not None
 
 
@@ -430,7 +465,7 @@ def test_config_file_end_to_end(tmp_path, restore_config):
 
     config.execution.bids_filters = None
     config.workflow.dummy_scans = None
-    config.workflow.ignore = ['fieldmaps']
+    config.workflow.ignore = ['fmap-jacobian']
     config.load(config_file, init=('execution',))
     _check()
 

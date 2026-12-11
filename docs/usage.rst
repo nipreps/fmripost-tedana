@@ -21,7 +21,10 @@ derivatives are given with ``--derivatives``.
 
 .. important::
    *fMRIPost-tedana* denoises the preprocessed echoes of each run in the native BOLD space.
-   Make sure you run *fMRIPrep* with ``--me-output-echos``, so that it writes them.
+   Make sure you run *fMRIPrep* with ``--me-output-echos``, so that it writes them,
+   or give the raw dataset, with *fMRIPrep*'s derivatives in ``--derivatives``,
+   for the raw echoes to be preprocessed with *fMRIPrep*'s transforms
+   (see workflows_).
    In the spaces requested with ``--output-spaces``, *fMRIPrep*'s preprocessed series
    are denoised, and *tedana*'s maps resampled with *fMRIPrep*'s transforms,
    so request the same spaces from *fMRIPrep*.

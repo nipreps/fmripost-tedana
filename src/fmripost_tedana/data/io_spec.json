@@ -164,7 +164,7 @@
             "bold_hmc": {
                 "datatype": "func",
                 "from": "orig",
-                "to": "boldref",
+                "to": ["boldref", "run"],
                 "mode": "image",
                 "suffix": "xfm",
                 "extension": ".txt"

@@ -32,6 +32,52 @@ The echo times are read from the JSON sidecars of the echoes.
 
 Users can also provide the raw dataset, with the *fMRIPrep* derivatives given with
 ``--derivatives``.
+Then, if the derivatives do not include the preprocessed echoes of a run,
+its raw echoes are preprocessed as *fMRIPrep* preprocesses the echoes it writes,
+with the transforms *fMRIPrep* estimated: the derivatives must include its head-motion
+transforms (``from-orig_to-boldref`` or ``from-orig_to-run``, ``desc-hmc``) and,
+if *fMRIPrep* corrected the run's distortions with a field map, its transform from the
+BOLD reference to the field map and the field map's B-spline coefficients
+(``desc-coeff``, in the ``fmap`` folder).
+
+
+*******************************
+Preprocessing of the raw echoes
+*******************************
+
+.. workflow::
+    :graph2use: orig
+    :simple_form: yes
+
+    from fmripost_tedana.workflows.echoes import init_echo_preproc_wf
+
+    wf = init_echo_preproc_wf(
+        echo_files=['echo-1_bold.nii.gz', 'echo-2_bold.nii.gz', 'echo-3_bold.nii.gz'],
+        metadata={
+            'RepetitionTime': 2.0,
+            'SliceTiming': [0.0, 0.5, 1.0, 1.5],
+            'PhaseEncodingDirection': 'j-',
+            'TotalReadoutTime': 0.05,
+        },
+        slice_timing=True,
+        fieldmap_id='auto00000',
+        jacobian=True,
+        mem_gb={'filesize': 1, 'resampled': 1},
+    )
+
+Each raw echo is slice-timing corrected with AFNI's ``3dTshift``, if its metadata include
+``SliceTiming``, to the time given by ``--slice-time-ref`` (the middle of the slice times
+by default, as in *fMRIPrep*), unless ``--ignore slicetiming``.
+It is then resampled to *fMRIPrep*'s BOLD reference in a single step, with cubic B-spline
+interpolation, with *fMRIPrep*'s head-motion transforms and its field map, if any.
+As in *fMRIPrep*, the intensities are modulated by the Jacobian of the distortion for
+field maps estimated from EPI images with opposite phase encoding (PEPOLAR):
+``--force fmap-jacobian`` modulates them for any field map, and ``--ignore fmap-jacobian``
+for none.
+
+When the derivatives record that *fMRIPrep* preprocessed the run differently
+(its slice-timing correction, or a field map that cannot be applied), a warning is
+logged and shown in the summary of the run in the visual report.
 
 
 *********************

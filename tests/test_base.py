@@ -26,6 +26,8 @@ import json
 import os
 import re
 
+import pytest
+
 from fmripost_tedana import config
 from fmripost_tedana.utils.docs import mock_config
 from fmripost_tedana.workflows.base import (
@@ -81,6 +83,165 @@ def test_init_fmripost_tedana_wf_raw_multi_echo(tmp_path):
 
         workflow = init_fmripost_tedana_wf()
         assert workflow.get_node('sub_01_wf') is not None
+
+
+def _raw_without_preprocessed_echoes(tmp_path, *, fieldmap=True, hmc=True):
+    """Use the skeleton's derivatives without its preprocessed echoes, and a raw dataset.
+
+    The derivatives keep fMRIPrep's head-motion transforms and, with ``fieldmap``,
+    its transform to a PEPOLAR field map and the field map's coefficients.
+    """
+    import nibabel as nb
+    import numpy as np
+
+    derivatives = config.execution.bids_dir
+    func_dir = derivatives / 'sub-01' / 'func'
+    for echo_file in func_dir.glob('*_echo-*'):
+        echo_file.unlink()
+
+    if hmc:
+        (func_dir / 'sub-01_task-rest_from-orig_to-boldref_mode-image_desc-hmc_xfm.txt').touch()
+
+    # fMRIPrep corrected the run for slice timing, to the middle of the slice times
+    (func_dir / 'sub-01_task-rest_space-T1w_desc-preproc_bold.json').write_text(
+        json.dumps({'RepetitionTime': 2.0, 'SliceTimingCorrected': True, 'StartTime': 0.75}),
+    )
+    if fieldmap:
+        (
+            func_dir / 'sub-01_task-rest_from-boldref_to-auto00000_mode-image_desc-fmap_xfm.txt'
+        ).touch()
+        fmap_dir = derivatives / 'sub-01' / 'fmap'
+        fmap_dir.mkdir()
+        (fmap_dir / 'sub-01_fmapid-auto00000_desc-coeff_fieldmap.nii.gz').touch()
+        (fmap_dir / 'sub-01_fmapid-auto00000_desc-preproc_fieldmap.json').write_text(
+            json.dumps({'RawSources': ['bids:raw:sub-01/fmap/sub-01_dir-AP_epi.nii.gz']}),
+        )
+
+    raw_dir = tmp_path / 'raw'
+    raw_func = raw_dir / 'sub-01' / 'func'
+    raw_func.mkdir(parents=True)
+    (raw_dir / 'dataset_description.json').write_text(
+        json.dumps({'Name': 'raw', 'BIDSVersion': '1.10.0'}),
+    )
+    bold = nb.Nifti1Image(np.zeros((2, 2, 4, 10), dtype=np.int16), np.diag([2, 2, 2, 1]))
+    bold.header.set_xyzt_units('mm', 'sec')
+    bold.header['pixdim'][4] = 2.0
+    for echo in (1, 2, 3):
+        bold.to_filename(raw_func / f'sub-01_task-rest_echo-{echo}_bold.nii.gz')
+        (raw_func / f'sub-01_task-rest_echo-{echo}_bold.json').write_text(
+            json.dumps(
+                {
+                    'RepetitionTime': 2.0,
+                    'EchoTime': round(0.015 * echo, 3),
+                    'SliceTiming': [0.0, 0.5, 1.0, 1.5],
+                    'PhaseEncodingDirection': 'j-',
+                    'TotalReadoutTime': 0.05,
+                },
+            ),
+        )
+
+    config.execution.derivatives = {'fmriprep': derivatives}
+    config.execution.bids_dir = raw_dir
+    _reset_layout()
+    return raw_func
+
+
+def test_init_single_run_wf_raw_echoes(tmp_path):
+    """Without fMRIPrep's echoes, the raw echoes are preprocessed with its transforms."""
+    with mock_config():
+        raw_func = _raw_without_preprocessed_echoes(tmp_path)
+        run_wf = init_single_run_wf(collect_bold_files('01')['bold'][0])
+
+        echo_wf = run_wf.get_node('echo_preproc_wf')
+        inputs = echo_wf.get_node('inputnode').inputs
+        assert inputs.echo_files == [
+            str(raw_func / f'sub-01_task-rest_echo-{echo}_bold.nii.gz') for echo in (1, 2, 3)
+        ]
+        assert os.path.basename(inputs.hmc_xfm) == (
+            'sub-01_task-rest_from-orig_to-boldref_mode-image_desc-hmc_xfm.txt'
+        )
+        assert os.path.basename(inputs.bold_ref) == 'sub-01_task-rest_desc-brain_mask.nii.gz'
+        assert [os.path.basename(coeff) for coeff in inputs.fmap_coeff] == [
+            'sub-01_fmapid-auto00000_desc-coeff_fieldmap.nii.gz',
+        ]
+        for echo in (1, 2, 3):
+            assert echo_wf.get_node(f'stc_echo{echo}').inputs.tzero == 0.75
+            assert echo_wf.get_node(f'resample_echo{echo}') is not None
+
+        # The field map is PEPOLAR, so the Jacobian is applied, as in fMRIPrep
+        assert echo_wf.get_node('boldref_fmap') is not None
+        assert echo_wf.get_node('boldref_grad') is not None
+
+        # tedana denoises the preprocessed echoes
+        edges = run_wf._graph.edges(data=True)
+        assert any(
+            u is echo_wf
+            and v.name == 'tedana_wf'
+            and ('outputnode.echo_files', 'inputnode.echo_files') in data['connect']
+            for u, v, data in edges
+        )
+        assert '`3dTshift`' in run_wf.__desc__
+        assert 'with Jacobian modulation' in run_wf.__desc__
+        # The slice timing matches fMRIPrep's
+        assert run_wf.get_node('tedana_wf.inputnode').inputs.warnings == []
+
+
+def test_init_single_run_wf_raw_echoes_ignore(tmp_path, monkeypatch):
+    """--ignore slicetiming fmap-jacobian skips slice timing and the Jacobian."""
+    with mock_config():
+        _raw_without_preprocessed_echoes(tmp_path)
+        monkeypatch.setattr(config.workflow, 'ignore', ['slicetiming', 'fmap-jacobian'])
+        run_wf = init_single_run_wf(collect_bold_files('01')['bold'][0])
+
+        echo_wf = run_wf.get_node('echo_preproc_wf')
+        assert echo_wf.get_node('stc_echo1') is None
+        assert echo_wf.get_node('boldref_fmap') is not None
+        assert echo_wf.get_node('boldref_grad') is None
+        assert 'without Jacobian modulation' in run_wf.__desc__
+        # fMRIPrep corrected the run for slice timing
+        (warning,) = run_wf.get_node('tedana_wf.inputnode').inputs.warnings
+        assert warning.startswith('fMRIPrep did correct the run for slice timing')
+
+
+def test_init_single_run_wf_raw_echoes_no_fieldmap(tmp_path, monkeypatch):
+    """Without a field map, the echoes are not corrected for distortions."""
+    with mock_config():
+        # A transform to the reference of the session is not one to a field map
+        derivatives_func = config.execution.bids_dir / 'sub-01' / 'func'
+        (derivatives_func / 'sub-01_task-rest_from-boldref_to-session_mode-image_xfm.txt').touch()
+        _raw_without_preprocessed_echoes(tmp_path, fieldmap=False)
+        monkeypatch.setattr(config.workflow, 'force', ['fmap-jacobian'])
+        monkeypatch.setattr(config.workflow, 'slice_time_ref', 0.0)
+        run_wf = init_single_run_wf(collect_bold_files('01')['bold'][0])
+
+        echo_wf = run_wf.get_node('echo_preproc_wf')
+        assert echo_wf.get_node('boldref_fmap') is None
+        assert echo_wf.get_node('boldref_grad') is None
+        assert echo_wf.get_node('stc_echo1').inputs.tzero == 0.0
+        (warning,) = run_wf.get_node('tedana_wf.inputnode').inputs.warnings
+        assert 'corrected the run for slice timing to 0.75s' in warning
+
+
+def test_init_single_run_wf_raw_echoes_shapes(tmp_path):
+    """Raw echoes of different shapes are refused, as fMRIPrep refuses them."""
+    import nibabel as nb
+    import numpy as np
+
+    with mock_config():
+        raw_func = _raw_without_preprocessed_echoes(tmp_path)
+        nb.Nifti1Image(np.zeros((2, 2, 4, 9), dtype=np.int16), np.eye(4)).to_filename(
+            raw_func / 'sub-01_task-rest_echo-3_bold.nii.gz',
+        )
+        with pytest.raises(ValueError, match='different shapes'):
+            init_single_run_wf(collect_bold_files('01')['bold'][0])
+
+
+def test_init_single_run_wf_raw_echoes_no_transforms(tmp_path):
+    """The raw echoes cannot be preprocessed without fMRIPrep's head-motion transforms."""
+    with mock_config():
+        _raw_without_preprocessed_echoes(tmp_path, hmc=False)
+        with pytest.raises(ValueError, match='head-motion transforms'):
+            init_single_run_wf(collect_bold_files('01')['bold'][0])
 
 
 def test_init_single_run_wf_tedana_inputs():
