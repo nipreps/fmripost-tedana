@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "fmripost-tedana"
 description = 'Run tedana on fMRIPrep derivatives in a BIDS App'
-readme = "long_description.rst"
+readme = "README.md"
 requires-python = ">=3.13"
 license = {file = "LICENSE"}
 keywords = []
@@ -51,7 +51,7 @@ dependencies = [
 dynamic = ["version"]
 
 [project.urls]
-Documentation = "https://github.com/nipreps/fmripost-tedana#readme"
+Documentation = "https://fmripost-tedana.readthedocs.io"
 Issues = "https://github.com/nipreps/fmripost-tedana/issues"
 Source = "https://github.com/nipreps/fmripost-tedana"
 
@@ -60,6 +60,7 @@ fmripost-tedana = "fmripost_tedana.cli.run:main"
 
 [dependency-groups]
 doc = [
+  "myst-parser >= 5.2.0",
   "sphinx >= 9.2",
   "sphinx-argparse >= 0.6.1",
   "sphinx_rtd_theme >= 3.1",
