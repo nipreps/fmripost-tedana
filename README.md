@@ -3,7 +3,7 @@
 [![PyPI - Version](https://img.shields.io/pypi/v/fmripost-tedana.svg)](https://pypi.org/project/fmripost-tedana/)
 [![PyPI - Python Version](https://img.shields.io/pypi/pyversions/fmripost-tedana.svg)](https://pypi.org/project/fmripost-tedana/)
 [![Docker Image](https://img.shields.io/badge/docker-nipreps/fmripost--tedana-brightgreen.svg?logo=docker&style=flat)](https://hub.docker.com/r/nipreps/fmripost-tedana/tags)
-[![Documentation](https://readthedocs.org/projects/fmripost-tedana/badge/?version=latest)](https://fmripost-tedana.readthedocs.io/latest/)
+[![Documentation](https://readthedocs.org/projects/fmripost-tedana/badge/?version=latest)](https://fmripost-tedana.readthedocs.io/en/latest/)
 [![Test Status](https://github.com/nipreps/fmripost-tedana/actions/workflows/test.yml/badge.svg)](https://github.com/nipreps/fmripost-tedana/actions/workflows/test.yml)
 [![Codecov](https://codecov.io/gh/nipreps/fmripost-tedana/branch/main/graph/badge.svg)](https://app.codecov.io/gh/nipreps/fmripost-tedana)
 [![License](https://img.shields.io/github/license/nipreps/fmripost-tedana)](https://github.com/nipreps/fmripost-tedana/blob/main/LICENSE)
@@ -51,7 +51,7 @@ must be installed separately:
 pip install fmripost-tedana
 ```
 
-See the [installation guide](https://fmripost-tedana.readthedocs.io/latest/installation.html)
+See the [installation guide](https://fmripost-tedana.readthedocs.io/en/latest/installation.html)
 for details.
 
 ## Usage
@@ -69,7 +69,7 @@ fmripost-tedana /data/bids /data/derivatives/fmripost-tedana participant \
 
 With Docker, mount the data folders into the container and pass the same arguments
 after the image name.
-See the [usage notes](https://fmripost-tedana.readthedocs.io/latest/usage.html)
+See the [usage notes](https://fmripost-tedana.readthedocs.io/en/latest/usage.html)
 for every option.
 
 ## Documentation
