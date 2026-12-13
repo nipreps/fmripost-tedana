@@ -56,6 +56,84 @@ Command-Line Arguments
    :nodefault:
    :nodefaultconst:
 
+.. _tedana_inputs:
+
+Files given to *tedana*
+-----------------------
+
+Some of *tedana*'s inputs are files, which differ for each run: a T2* map, an ICA mixing
+matrix, the external regressors of a decision tree, and the decision tree itself.
+They are found with queries, in a YAML file given with ``--tedana-inputs``,
+modeled on *XCP-D*'s ``--nuisance-regressors``:
+
+.. code-block:: yaml
+
+    name: aroma-motion
+    description: |
+        The ICA components of fMRIPost-AROMA were classified by tedana.
+    tree: /path/to/tree.json
+    mixing:
+      dataset: aroma
+      query:
+        space: MNI152NLin6Asym
+        res: "2"
+        model: aroma
+        param: mixing
+        suffix: timeseries
+        extension: .tsv
+    external_regressors:
+      confounds:
+        dataset: preprocessed
+        query:
+          datatype: func
+          space: null
+          desc: confounds
+          suffix: timeseries
+          extension: .tsv
+        columns:
+        - '^trans_[xyz]$'
+        - '^rot_[xyz]$'
+        - csf
+
+Each query is a set of BIDS entities, or a list of such sets tried in order, which are
+added to the entities that identify the run (subject, session, task, acquisition, run...).
+It must match one file. ``null`` requires an entity to be absent.
+``dataset: preprocessed`` is *fMRIPrep*'s derivatives; other datasets are named with
+``--derivatives NAME=PATH`` (e.g., ``--derivatives aroma=/path/to/fmripost-aroma``), and
+are not searched for *fMRIPrep*'s derivatives.
+
+``t2star``
+    A T2* map in the BOLD reference, used instead of estimating T2* (and S0).
+``mixing``
+    An ICA mixing matrix (a TSV with a header row, and a row per volume after the
+    non-steady-state volumes), used instead of *tedana*'s PCA and ICA.
+``tree``
+    A decision tree: a tree packaged with *tedana*, a JSON file, or a query.
+    It cannot be set with ``--tree`` as well.
+``external_regressors``
+    TSV files of regressors, by name, given to *tedana* when the decision tree uses
+    external regressors.
+    ``columns`` selects columns by name, or by regular expression for names starting
+    with ``^``; without it, every column is given, and the tree selects them.
+    The selected columns of every file are combined into one table.
+``name``, ``description``
+    The description is added to the description of the methods.
+
+Entries left out keep their default, and entries set to ``null`` are not used.
+By default (``fmripost_tedana/data/tedana_inputs.yml``), *tedana* is given
+*fMRIPrep*'s T2* map (``space-run_T2starmap`` since *fMRIPrep* 26.0,
+``space-boldref_T2starmap`` before) and confounds
+(``desc-confounds_timeseries``).
+
+*fMRIPrep*'s T2* map is re-estimated by *tedana* with ``--force t2star``, or when the
+T2* settings of *fMRIPost-tedana* differ from those of *fMRIPrep*, which runs *tedana*'s
+``t2smap`` with its ``--me-t2s-fit-method``, the ``dropout`` adaptive mask, no
+interpolation of the voxels where the fit fails, and its dummy scans excluded:
+``--fittype`` (read from *fMRIPrep*'s ``fmriprep.toml``), ``--masktype``,
+``--interpolate-failing-voxels`` and ``--dummy-scans``.
+These settings default to *fMRIPrep*'s.
+With *fMRIPrep*'s T2* map, there is no S0 map: *fMRIPrep* writes none.
+
 .. _prev_derivs:
 
 Reusing precomputed derivatives

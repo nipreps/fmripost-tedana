@@ -1,0 +1,32 @@
+# fMRIPost-tedana's default inputs to tedana (see --tedana-inputs).
+#
+# A file given with --tedana-inputs overrides these entries one by one: an entry it
+# leaves out keeps its value here, and an entry set to null is not used.
+#
+# Each query is a set of BIDS entities (or a list of such sets, tried in order),
+# which are added to the entities identifying the run (subject, session, task, ...).
+# "dataset: preprocessed" is fMRIPrep's derivatives; other datasets are named with
+# --derivatives NAME=PATH.
+name: default
+
+# fMRIPrep's T2* map, in the run's BOLD reference (fMRIPrep's --me-t2s-fit-method):
+# space-run since fMRIPrep 26.0, space-boldref before.
+# It is re-estimated with --force t2star, or when fMRIPost-tedana's T2* settings
+# differ from fMRIPrep's.
+t2star:
+  dataset: preprocessed
+  query:
+  - {datatype: func, space: run, suffix: T2starmap, extension: [.nii.gz, .nii]}
+  - {datatype: func, space: boldref, suffix: T2starmap, extension: [.nii.gz, .nii]}
+
+# The columns of fMRIPrep's confounds, when the decision tree uses external regressors.
+# Without "columns", every column is given to tedana, and the tree selects them.
+external_regressors:
+  confounds:
+    dataset: preprocessed
+    query:
+      datatype: func
+      space: null
+      desc: confounds
+      suffix: timeseries
+      extension: .tsv

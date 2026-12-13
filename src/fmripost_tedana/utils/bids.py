@@ -147,7 +147,7 @@ def get_echo_times(echo_files: Iterable[str], layouts: Iterable[BIDSLayout] = ()
 def fmriprep_combination_warnings(
     fmriprep_configs: Mapping[str, Mapping],
     *,
-    fittype: str,
+    fittype: str | None,
     combmode: str,
     gscontrol: list[str] | None = None,
 ) -> list[str]:
@@ -165,7 +165,8 @@ def fmriprep_combination_warnings(
         fMRIPrep's configurations that processed the run (see
         :func:`~fmripost_tedana.utils.fmriprep_records.find_fmriprep_configs`).
     fittype, combmode, gscontrol
-        tedana's settings.
+        tedana's settings. ``fittype`` is ``None`` when tedana used fMRIPrep's T2* map,
+        so that it combined the echoes as fMRIPrep did.
 
     Returns
     -------
@@ -206,7 +207,9 @@ def fmriprep_combination_warnings(
         except ValueError:
             fit_method = None
 
-    if not fmriprep_configs:
+    if fittype is None:
+        pass
+    elif not fmriprep_configs:
         warnings.append(
             f'No fMRIPrep configuration file (fmriprep.toml) of the run was found, {unchecked}'
         )
@@ -234,6 +237,104 @@ def fmriprep_combination_warnings(
         )
 
     return warnings
+
+
+def fmriprep_t2star_mismatches(
+    fmriprep_configs: Mapping[str, Mapping],
+    *,
+    fittype: str,
+    masktype: list[str],
+    interpolate_failing_voxels: bool,
+    dummy_scans: int | None = None,
+    confounds_columns: list[str] | None = None,
+) -> tuple[list[str], list[str]]:
+    """Compare fMRIPrep's T2* estimation with the T2* settings of fMRIPost-tedana.
+
+    fMRIPrep estimates T2* with tedana's ``t2smap``, with its ``--me-t2s-fit-method``,
+    tedana's default adaptive mask (``dropout``), no interpolation of the voxels where
+    the fit fails, and its dummy scans excluded. Its T2* map is used, instead of being
+    re-estimated, only when fMRIPost-tedana's settings are the same.
+
+    Parameters
+    ----------
+    fmriprep_configs
+        fMRIPrep's configurations that processed the run.
+    fittype, masktype, interpolate_failing_voxels
+        fMRIPost-tedana's settings.
+    dummy_scans
+        fMRIPost-tedana's ``--dummy-scans``, if it was set.
+    confounds_columns
+        Columns of the run's fMRIPrep confounds, to find fMRIPrep's dummy scans.
+
+    Returns
+    -------
+    mismatches : list of str
+        The settings that differ from fMRIPrep's.
+    unchecked : list of str
+        The settings that could not be compared with fMRIPrep's.
+
+    Examples
+    --------
+    >>> configs = {'a': {'workflow': {'me_t2s_fit_method': 'curvefit'}}}
+    >>> fmriprep_t2star_mismatches(
+    ...     configs, fittype='curvefit', masktype=['dropout'], interpolate_failing_voxels=False
+    ... )
+    ([], [])
+    >>> mismatches, _ = fmriprep_t2star_mismatches(
+    ...     configs,
+    ...     fittype='loglin',
+    ...     masktype=['dropout', 'decay'],
+    ...     interpolate_failing_voxels=False,
+    ... )
+    >>> [mismatch.split(' (')[0] for mismatch in mismatches]
+    ['--fittype loglin', '--masktype dropout decay']
+    >>> fmriprep_t2star_mismatches(
+    ...     {}, fittype='curvefit', masktype=['dropout'], interpolate_failing_voxels=False
+    ... )
+    ([], ["fMRIPrep's T2* fit method (no fmriprep.toml of the run was found)"])
+
+    """
+    from fmripost_tedana.utils.planning import agreed_setting, resolve_dummy_scans
+
+    mismatches, unchecked = [], []
+    fit_method = None
+    if fmriprep_configs:
+        try:
+            fit_method = agreed_setting(fmriprep_configs, 'workflow', 'me_t2s_fit_method')
+        except ValueError:
+            fit_method = None
+
+    if fit_method is None:
+        reason = (
+            'no fmriprep.toml of the run was found'
+            if not fmriprep_configs
+            else 'it is not recorded in fmriprep.toml'
+        )
+        unchecked.append(f"fMRIPrep's T2* fit method ({reason})")
+    elif fit_method != fittype:
+        mismatches.append(f'--fittype {fittype} (fMRIPrep: {fit_method})')
+
+    if list(masktype) != ['dropout']:
+        mismatches.append(f'--masktype {" ".join(masktype)} (fMRIPrep: dropout)')
+
+    if interpolate_failing_voxels and fittype == 'curvefit':
+        mismatches.append(
+            '--interpolate-failing-voxels (fMRIPrep does not interpolate T2* where the fit fails)'
+        )
+
+    if dummy_scans is not None:
+        try:
+            fmriprep_dummy = resolve_dummy_scans(
+                fmriprep_configs=fmriprep_configs,
+                confounds_columns=confounds_columns,
+            ).count
+        except ValueError:
+            unchecked.append("fMRIPrep's number of dummy scans")
+        else:
+            if fmriprep_dummy != dummy_scans:
+                mismatches.append(f'--dummy-scans {dummy_scans} (fMRIPrep: {fmriprep_dummy})')
+
+    return mismatches, unchecked
 
 
 def extract_entities(file_list: str | list[str]) -> dict:

@@ -82,6 +82,14 @@ def test_tedana_outputs(tmp_path, monkeypatch):
     assert call['dummy_scans'] == 2
     assert call['tedpca'] == 0.95
     assert call['mask'] is None
+    # Options left to tedana's defaults
+    assert call['masktype'] == ['dropout']
+    assert call['interpolate_failing_voxels'] is False
+    assert call['n_independent_echos'] is None
+    assert call['external_regressors'] is None
+    assert call['ica_method'] == 'fastica'
+    assert call['n_robust_runs'] == 30
+    assert call['backend'] == 'cpu'
     assert all(threads == 1 for threads in call['threads'])
     assert result.outputs.denoised == str(tmp_path / 'tedana' / 'denoised_ts_img.out')
     assert result.outputs.report_txt == str(tmp_path / 'tedana' / 'report.txt')
@@ -93,6 +101,99 @@ def test_tedana_outputs(tmp_path, monkeypatch):
         str(tmp_path / 'tedana' / 'figures' / f'{name}.svg')
         for name in ('adaptive_mask', 't2star_brain')
     ]
+
+
+def test_tedana_options_passed(tmp_path, monkeypatch):
+    """Tedana passes its options on to tedana's workflow."""
+    import tedana.workflows
+
+    from fmripost_tedana.interfaces.tedana import Tedana
+
+    echo_file = tmp_path / 'echo-1_bold.nii.gz'
+    echo_file.touch()
+    confounds = tmp_path / 'desc-confounds_timeseries.tsv'
+    confounds.write_text('trans_x\n0\n')
+
+    calls = []
+    monkeypatch.setattr(tedana.workflows, 'tedana_workflow', lambda **kw: calls.append(kw))
+    Tedana(
+        in_files=[str(echo_file)],
+        echo_times=[0.015],
+        masktype=['dropout', 'decay'],
+        fittype='curvefit',
+        interpolate_failing_voxels=True,
+        n_independent_echos=2,
+        external_regressors=str(confounds),
+        ica_method='robustica',
+        n_robust_runs=50,
+        backend='auto',
+    )._run_tedana(str(tmp_path / 'tedana'))
+
+    (call,) = calls
+    assert call['masktype'] == ['dropout', 'decay']
+    assert call['interpolate_failing_voxels'] is True
+    assert call['n_independent_echos'] == 2
+    assert call['external_regressors'] == str(confounds)
+    assert call['ica_method'] == 'robustica'
+    assert call['n_robust_runs'] == 50
+    assert call['backend'] == 'auto'
+
+
+def test_tedana_given_t2star(tmp_path, monkeypatch):
+    """Given a T2* map, tedana estimates no S0, and its T2* output is the given map."""
+    import json
+
+    import tedana.workflows
+
+    from fmripost_tedana.interfaces.tedana import TEDANA_OUTPUTS, Tedana
+
+    echo_file = tmp_path / 'echo-1_bold.nii.gz'
+    echo_file.touch()
+    t2star = tmp_path / 'space-boldref_T2starmap.nii.gz'
+    t2star.touch()
+
+    def fake_tedana_workflow(**kwargs):
+        assert kwargs['t2smap'] == str(t2star)
+        out_dir = tmp_path / 'tedana'
+        out_dir.mkdir(exist_ok=True)
+        registry = {}
+        for description in TEDANA_OUTPUTS.values():
+            if description in ('t2star img', 's0 img'):
+                continue
+
+            fname = description.replace(' ', '_') + '.out'
+            (out_dir / fname).touch()
+            registry[description] = fname
+
+        (out_dir / 'desc-tedana_registry.json').write_text(json.dumps(registry))
+        for fname in ('tedana_report.html', 'report.txt', 'references.bib'):
+            (out_dir / fname).touch()
+
+    monkeypatch.setattr(tedana.workflows, 'tedana_workflow', fake_tedana_workflow)
+    result = Tedana(
+        in_files=[str(echo_file)],
+        echo_times=[0.015],
+        t2smap=str(t2star),
+    ).run(cwd=tmp_path)
+    assert result.outputs.t2star == str(t2star)
+    assert not result.outputs.s0
+
+
+def test_tree_uses_external_regressors():
+    """Trees with an external_regressor_config use external regressors."""
+    from pathlib import Path
+
+    from tedana.utils import get_resource_path
+
+    from fmripost_tedana.workflows.tedana import tree_uses_external_regressors
+
+    assert not tree_uses_external_regressors('meica')
+    tree = Path(
+        get_resource_path(),
+        'decision_trees',
+        'demo_external_regressors_single_model.json',
+    )
+    assert tree_uses_external_regressors(str(tree))
 
 
 def test_tedana_summary_links_report(tmp_path):

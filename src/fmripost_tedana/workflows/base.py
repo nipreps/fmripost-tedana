@@ -359,15 +359,28 @@ def init_single_run_wf(bold_file):
     echo_times = get_echo_times(echo_files, layouts=[config.execution.layout])
     mem_gb = estimate_bold_mem_usage(echo_files[0])[1]
 
+    configs = records.find_fmriprep_configs(datasets, run_inputs.entities)
+    run_warnings = []
+    tedana_inputs = _tedana_run_inputs(
+        run_inputs,
+        run_name=run_name,
+        fmriprep_dirs=datasets,
+        fmriprep_configs=configs,
+        skip_vols=skip_vols,
+        echo_file=echo_files[0],
+        run_warnings=run_warnings,
+    )
+
     tedana_wf = init_tedana_wf(
         bold_file=name_source,
         echo_times=echo_times,
         skip_vols=skip_vols,
         mem_gb=_tedana_mem_gb(echo_files),
         native_outputs=any(plan.kind == 'func' for plan in plans),
+        **tedana_inputs,
     )
     tedana_wf.inputs.inputnode.bold_mask = run_inputs.bold_mask
-    run_warnings = []
+    has_s0 = not tedana_inputs['t2star']
     if generate_echoes:
         metadata = [config.execution.layout.get_metadata(echo_file) for echo_file in echo_files]
         generation = resolve_generation(
@@ -410,10 +423,15 @@ def init_single_run_wf(bold_file):
     # with tedana's ICA components: they should come from data combined as fMRIPrep did
     collected = [plan for plan in plans if plan.action == 'collect']
     if denoising_methods() and (collected or cifti_density):
-        configs = records.find_fmriprep_configs(datasets, run_inputs.entities)
+        # With fMRIPrep's T2* map, the echoes are weighted with the same T2* as in fMRIPrep
+        # (only tedana's adaptive mask, within the undilated brain mask, may differ)
+        fittype = config.workflow.fittype
+        if tedana_inputs['t2star_source'] == 'fmriprep':
+            fittype = None
+
         for warning in fmriprep_combination_warnings(
             configs,
-            fittype=config.workflow.fittype,
+            fittype=fittype,
             combmode=config.workflow.combmode,
             gscontrol=config.workflow.gscontrol,
         ):
@@ -431,11 +449,14 @@ def init_single_run_wf(bold_file):
             run_inputs=run_inputs,
             skip_vols=skip_vols,
             mem_gb=mem_gb['resampled'],
+            has_s0=has_s0,
         )
+        outputs = ('optcom', 't2star', 's0', 'ica_mixing', 'metrics')
         workflow.connect([
             (tedana_wf, space_wf, [
                 (f'outputnode.{output}', f'inputnode.{output}')
-                for output in ('optcom', 't2star', 's0', 'ica_mixing', 'metrics')
+                for output in outputs
+                if has_s0 or output != 's0'
             ]),
         ])  # fmt:skip
 
@@ -454,7 +475,7 @@ def init_single_run_wf(bold_file):
         ])  # fmt:skip
 
     # After tedana's description, which is in the description of its workflow
-    workflow.__postdesc__ = _outputs_desc(plans, cifti_density)
+    workflow.__postdesc__ = _outputs_desc(plans, cifti_density, has_s0=has_s0)
     return clean_datasinks(workflow, source_file=name_source)
 
 
@@ -502,8 +523,10 @@ def _generation_warnings(generation, *, fmap_id=None) -> list[str]:
     return warnings
 
 
-def _outputs_desc(plans, cifti_density=None) -> str:
+def _outputs_desc(plans, cifti_density=None, has_s0=True) -> str:
     """Describe how tedana's outputs were written in the output spaces, for the boilerplate.
+
+    Without an S0 map (tedana was given a T2* map), only the T2* map is resampled.
 
     Examples
     --------
@@ -514,6 +537,8 @@ def _outputs_desc(plans, cifti_density=None) -> str:
     ... ]
     >>> print(_outputs_desc(plans))  # doctest: +ELLIPSIS
     In T1w, *fMRIPrep*'s preprocessed BOLD series was collected...
+    >>> 'S0' in _outputs_desc(plans, has_s0=False)
+    False
     """
     from fmripost_tedana.workflows.resampling import _nipost_version
     from fmripost_tedana.workflows.tedana import denoising_methods
@@ -526,19 +551,21 @@ def _outputs_desc(plans, cifti_density=None) -> str:
         f'transforms, in a single step with *nipost* {_nipost_version()}'
     )
     resampled_denoised = ', and the resampled series was denoised with the same methods'
+    maps = 'T2* and S0 maps' if has_s0 else 'T2* map'
+    verb = 'were' if has_s0 else 'was'
     desc = ''
     if collected:
         desc += (
             f"In {_join(collected)}, *fMRIPrep*'s preprocessed BOLD series was collected"
             f"{', and denoised with the same methods' if denoised else ''}, and *tedana*'s "
-            f'T2* and S0 maps were resampled to its grid {transforms}, with linear '
+            f'{maps} {verb} resampled to its grid {transforms}, with linear '
             'interpolation.\n'
         )
 
     if generated:
         desc += (
             f"In {_join(generated)}, *tedana*'s optimally combined BOLD series (with cubic "
-            'B-spline interpolation), and its T2* and S0 maps (with linear interpolation), '
+            f'B-spline interpolation), and its {maps} (with linear interpolation), '
             f'were resampled from the BOLD reference {transforms}'
             f'{resampled_denoised if denoised else ""}'
             '.\n'
@@ -705,3 +732,124 @@ def _tedana_mem_gb(echo_files):
         mem_gb = min(mem_gb, float(config.nipype.memory_gb))
 
     return mem_gb
+
+
+def _tedana_run_inputs(
+    run_inputs,
+    *,
+    run_name,
+    fmriprep_dirs,
+    fmriprep_configs,
+    skip_vols,
+    echo_file,
+    run_warnings,
+):
+    """Find the files given to tedana for a run (see ``--tedana-inputs``).
+
+    fMRIPrep's T2* map is used, instead of being re-estimated, unless ``--force t2star``
+    is given or fMRIPost-tedana's T2* settings differ from fMRIPrep's
+    (see :func:`~fmripost_tedana.utils.bids.fmriprep_t2star_mismatches`).
+    A T2* map from another dataset is used as it is.
+
+    Returns
+    -------
+    dict
+        Keyword arguments of :func:`~fmripost_tedana.workflows.tedana.init_tedana_wf`.
+    """
+    import nibabel as nb
+
+    from fmripost_tedana.utils import fmriprep_records as records
+    from fmripost_tedana.utils.bids import fmriprep_t2star_mismatches
+    from fmripost_tedana.utils.tedana_inputs import (
+        PREPROCESSED,
+        collect_tedana_inputs,
+        load_tedana_inputs,
+    )
+    from fmripost_tedana.workflows.tedana import tree_uses_external_regressors
+
+    inputs = load_tedana_inputs(config.workflow.tedana_inputs)
+    found = collect_tedana_inputs(
+        inputs,
+        run_inputs.entities,
+        fmriprep_dirs=fmriprep_dirs,
+        datasets=config.execution.input_datasets or {},
+    )
+
+    # T2*
+    t2star, t2star_source = found.t2star, None
+    if t2star and 't2star' in (config.workflow.force or ()):
+        config.loggers.workflow.info(f'{run_name}: T2* is re-estimated (--force t2star).')
+        t2star = None
+    elif t2star and found.t2star_dataset == PREPROCESSED:
+        mismatches, unchecked = fmriprep_t2star_mismatches(
+            fmriprep_configs,
+            fittype=config.workflow.fittype,
+            masktype=list(config.workflow.masktype),
+            interpolate_failing_voxels=config.workflow.interpolate_failing_voxels,
+            dummy_scans=config.workflow.dummy_scans,
+            confounds_columns=records.read_confounds_columns(run_inputs.confounds),
+        )
+        if mismatches:
+            config.loggers.workflow.info(
+                f"{run_name}: fMRIPrep's T2* map is not used, and T2* is re-estimated, as "
+                f"fMRIPost-tedana's T2* settings differ from fMRIPrep's: "
+                f'{"; ".join(mismatches)}.'
+            )
+            t2star = None
+        else:
+            t2star_source = 'fmriprep'
+            if unchecked:
+                warning = (
+                    f"fMRIPrep's T2* map was used, but {' and '.join(unchecked)} could not be "
+                    "compared with fMRIPost-tedana's settings"
+                )
+                config.loggers.workflow.warning(f'{run_name}: {warning}.')
+                run_warnings.append(warning)
+    elif t2star:
+        t2star_source = found.t2star_dataset
+
+    # The mixing matrix has a row per volume tedana keeps (after the dummy scans)
+    if found.mixing:
+        with open(found.mixing, encoding='utf-8') as fobj:
+            n_rows = sum(1 for line in fobj if line.strip()) - 1
+
+        n_volumes = nb.load(echo_file).shape[-1] - skip_vols
+        if n_rows != n_volumes:
+            raise ValueError(
+                f'The ICA mixing matrix {found.mixing} has {n_rows} rows, but {run_name} has '
+                f'{n_volumes} volumes after its {skip_vols} non-steady-state volumes.'
+            )
+
+    # The decision tree: found with a query, set in the inputs file, or --tree
+    if found.tree:
+        tree = found.tree
+    elif isinstance(inputs.tree, str):
+        tree = inputs.tree
+    else:
+        tree = config.workflow.tree
+
+    external_regressors = {}
+    if tree_uses_external_regressors(tree):
+        if not inputs.external_regressors:
+            raise ValueError(
+                f'The decision tree "{tree}" uses external regressors, but external_regressors '
+                'is null in --tedana-inputs.'
+            )
+
+        if found.missing_regressors:
+            raise ValueError(
+                f'The decision tree "{tree}" uses external regressors, but the files of '
+                f'{", ".join(found.missing_regressors)} (--tedana-inputs) were not found for '
+                f'{run_name}.'
+            )
+
+        external_regressors = found.external_regressors
+
+    return {
+        'tree': tree,
+        't2star': t2star,
+        't2star_source': t2star_source,
+        'mixing': found.mixing,
+        'external_regressors': external_regressors,
+        'inputs_description': inputs.description,
+    }

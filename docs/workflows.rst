@@ -111,6 +111,11 @@ The options in the "Options for running tedana" group of the command line
 (see :ref:`Usage`) are passed to *tedana*.
 The ICA uses the master random seed of the run (``--random-seed``).
 
+By default, *tedana* is given *fMRIPrep*'s T2* map, instead of re-estimating T2* and S0,
+and, when the decision tree uses external regressors, *fMRIPrep*'s confounds.
+These files, an ICA mixing matrix and the decision tree may be found in other datasets
+with ``--tedana-inputs`` (see :ref:`tedana_inputs`).
+
 *tedana*'s figures, its own report and its description of the methods of the run
 are added to the visual report (see :ref:`outputs`).
 

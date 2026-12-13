@@ -75,6 +75,11 @@ sections:
   - bids: {datatype: figures, desc: pcaVarianceExplained, suffix: bold}
     caption: Cumulative variance explained by the PCA components.
     subtitle: Variance explained by the PCA
+  - bids: {datatype: figures, desc: externalRegressors, suffix: bold}
+    caption: |
+      The external regressors (see --tedana-inputs) that the decision tree compared
+      the ICA components to.
+    subtitle: External regressors
   - bids: {datatype: figures, desc: tedanaMethods, suffix: bold}
     caption: |
       tedana's description of the methods of this run, with the numbers of components.

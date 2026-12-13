@@ -74,18 +74,96 @@ def test_tedana_defaults(tmp_path):
 
     opts = _parse(tmp_path)
     for name in (
+        'masktype',
         'fittype',
+        'interpolate_failing_voxels',
         'combmode',
         'tedpca',
         'tree',
+        'n_independent_echos',
+        'ica_method',
+        'n_robust_runs',
         'maxit',
         'maxrestart',
         'tedort',
         'denoise_method',
         'gscontrol',
         'png_cmap',
+        'backend',
     ):
         assert getattr(opts, name) == getattr(config.workflow, name), name
+
+
+def test_tedana_defaults_match_tedana(tmp_path):
+    """The tedana options default to tedana's own defaults, except the T2* fit.
+
+    ``--fittype`` defaults to fMRIPrep's ``--me-t2s-fit-method``, so that fMRIPrep's
+    T2* map is used.
+    """
+    import inspect
+
+    from tedana.workflows import tedana_workflow
+
+    opts = _parse(tmp_path)
+    assert opts.fittype == 'curvefit'
+    defaults = inspect.signature(tedana_workflow).parameters
+    for name in (
+        'masktype',
+        'interpolate_failing_voxels',
+        'combmode',
+        'tedpca',
+        'tree',
+        'n_independent_echos',
+        'ica_method',
+        'n_robust_runs',
+        'maxit',
+        'maxrestart',
+        'tedort',
+        'png_cmap',
+        'backend',
+    ):
+        assert getattr(opts, name) == defaults[name].default, name
+
+
+def test_new_tedana_options(tmp_path):
+    opts = _parse(
+        tmp_path,
+        '--masktype',
+        'dropout',
+        'decay',
+        '--interpolate-failing-voxels',
+        '--n-independent-echos',
+        '2',
+        '--ica-method',
+        'robustica',
+        '--n-robust-runs',
+        '50',
+        '--backend',
+        'auto',
+    )
+    assert opts.masktype == ['dropout', 'decay']
+    assert opts.interpolate_failing_voxels is True
+    assert opts.n_independent_echos == 2
+    assert opts.ica_method == 'robustica'
+    assert opts.n_robust_runs == 50
+    assert opts.backend == 'auto'
+
+
+@pytest.mark.parametrize(
+    'args',
+    [
+        ('--n-robust-runs', '4'),
+        ('--n-robust-runs', '501'),
+        ('--n-robust-runs', 'many'),
+        ('--n-independent-echos', '0'),
+        ('--ica-method', 'infomax'),
+        ('--masktype', 'all'),
+        ('--backend', 'gpu'),
+    ],
+)
+def test_new_tedana_options_invalid(tmp_path, args):
+    with pytest.raises(SystemExit):
+        _parse(tmp_path, *args)
 
 
 def test_tedana_options(tmp_path):
@@ -361,6 +439,54 @@ def test_config_file_cli_overrides(tmp_path, restore_config):
     assert config.workflow.dummy_scans == 2
     assert config.execution.work_dir == tmp_path / 'cli_work'
     assert config.execution.log_level == 15
+
+
+def test_masktype_none_alone(tmp_path, restore_config):
+    """--masktype none cannot be combined with other mask types."""
+    config = restore_config
+    _config_parse(tmp_path, '--masktype', 'none')
+    assert config.workflow.masktype == ['none']
+
+    with pytest.raises(SystemExit):
+        _config_parse(tmp_path, '--masktype', 'none', 'dropout')
+
+
+def test_tedana_inputs_datasets(tmp_path, restore_config):
+    """The datasets of --tedana-inputs are set aside from fMRIPrep's derivatives."""
+    config = restore_config
+    aroma = tmp_path / 'aroma'
+    aroma.mkdir()
+    inputs_file = tmp_path / 'inputs.yml'
+    inputs_file.write_text('mixing: {dataset: aroma, query: {param: mixing}}\n')
+
+    _config_parse(
+        tmp_path,
+        '--tedana-inputs',
+        str(inputs_file),
+        '--derivatives',
+        f'aroma={aroma}',
+    )
+    assert config.workflow.tedana_inputs == inputs_file
+    assert config.execution.derivatives == {}
+    assert config.execution.input_datasets == {'aroma': aroma}
+
+
+def test_tedana_inputs_errors(tmp_path, restore_config):
+    inputs_file = tmp_path / 'inputs.yml'
+    inputs_file.write_text('mixing: {dataset: aroma, query: {param: mixing}}\n')
+    # The dataset is not given
+    with pytest.raises(SystemExit):
+        _config_parse(tmp_path, '--tedana-inputs', str(inputs_file))
+
+    # The tree is set twice
+    inputs_file.write_text('tree: meica\n')
+    with pytest.raises(SystemExit):
+        _config_parse(tmp_path, '--tedana-inputs', str(inputs_file), '--tree', 'minimal')
+
+    # Invalid file
+    inputs_file.write_text('t2star: {dataset: preprocessed}\n')
+    with pytest.raises(SystemExit):
+        _config_parse(tmp_path, '--tedana-inputs', str(inputs_file))
 
 
 FILE_RUN_UUID = '20200101-000000_00000000-0000-0000-0000-000000000000'

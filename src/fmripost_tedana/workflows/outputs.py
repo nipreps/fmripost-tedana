@@ -193,6 +193,7 @@ def init_space_outputs_wf(
     run_inputs,
     skip_vols: int,
     mem_gb: float,
+    has_s0: bool = True,
     name: str | None = None,
 ):
     """Write tedana's outputs in one output space other than the BOLD reference.
@@ -250,6 +251,8 @@ def init_space_outputs_wf(
         fMRIPrep's series before it is denoised.
     mem_gb : :obj:`float`
         Memory estimate of a BOLD series in the space, in GB.
+    has_s0 : :obj:`bool`
+        Whether there is an S0 map (tedana estimates none when it is given a T2* map).
     name : :obj:`str`
         Name of the workflow.
 
@@ -355,7 +358,7 @@ def init_space_outputs_wf(
             (mask_source, ds_mask, [('out_file', 'in_file')]),
         ])  # fmt:skip
 
-    for image in ('t2star', 's0'):
+    for image in ('t2star', 's0') if has_s0 else ('t2star',):
         resample = _resample(image, target_ref)
         ds_image = _sink(image)
         workflow.connect([
