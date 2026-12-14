@@ -67,6 +67,7 @@ TEDANA_FIGURES = (
     ('rmse_timeseries.svg', 'rmseTimeseries'),
     ('pca_criteria.svg', 'pcaCriteria'),
     ('pca_variance_explained.svg', 'pcaVarianceExplained'),
+    ('external_regressors_timeseries.svg', 'externalRegressors'),
 )
 
 
@@ -87,8 +88,43 @@ class _TedanaInputSpec(BaseInterfaceInputSpec):
         usedefault=True,
         desc='Number of non-steady-state volumes, which tedana removes from the beginning',
     )
-    fittype = traits.Enum('loglin', 'curvefit', usedefault=True, desc='T2*/S0 fitting method')
+    masktype = traits.List(
+        traits.Enum('dropout', 'decay', 'none'),
+        value=['dropout'],
+        usedefault=True,
+        desc='Methods by which tedana defines its adaptive mask',
+    )
+    fittype = traits.Enum('curvefit', 'loglin', usedefault=True, desc='T2*/S0 fitting method')
+    t2smap = File(
+        exists=True,
+        desc='T2* map in the space of in_files, used instead of estimating T2* (and S0)',
+    )
+    mixing_file = File(
+        exists=True,
+        desc='ICA mixing matrix (TSV with a header), used instead of running the PCA and ICA',
+    )
+    interpolate_failing_voxels = traits.Bool(
+        False,
+        usedefault=True,
+        desc='Interpolate T2* and S0 where the monoexponential fit failed',
+    )
     combmode = traits.Enum('t2s', usedefault=True, desc='Combination scheme for the echoes')
+    n_independent_echos = traits.Int(
+        desc='Number of independent echoes in the goodness-of-fit metrics',
+    )
+    external_regressors = File(
+        exists=True,
+        desc='TSV of the external regressors the decision tree compares the components to',
+    )
+    ica_method = traits.Enum('fastica', 'robustica', usedefault=True, desc='ICA method')
+    n_robust_runs = traits.Range(
+        low=5,
+        high=500,
+        value=30,
+        usedefault=True,
+        desc='Number of runs of FastICA with robustica',
+    )
+    backend = traits.Enum('cpu', 'cuda', 'auto', usedefault=True, desc='Compute backend')
     tedpca = traits.Either(
         traits.Str,
         traits.Float,
@@ -165,6 +201,15 @@ class Tedana(SimpleInterface):
         )
         self._results['out_dir'] = out_dir
         for name, description in TEDANA_OUTPUTS.items():
+            # Given a T2* map, tedana copies it without registering it, and estimates no S0
+            if description not in registry and isdefined(self.inputs.t2smap):
+                if name == 't2star':
+                    self._results[name] = os.path.abspath(self.inputs.t2smap)
+                    continue
+
+                if name == 's0':
+                    continue
+
             if description not in registry:
                 raise RuntimeError(f'tedana did not write its {description} ({name}).')
 
@@ -198,9 +243,23 @@ class Tedana(SimpleInterface):
             convention='bids',
             prefix='',
             dummy_scans=self.inputs.dummy_scans,
+            masktype=list(self.inputs.masktype),
             fittype=self.inputs.fittype,
+            interpolate_failing_voxels=self.inputs.interpolate_failing_voxels,
             combmode=self.inputs.combmode,
+            n_independent_echos=(
+                self.inputs.n_independent_echos
+                if isdefined(self.inputs.n_independent_echos)
+                else None
+            ),
             tree=self.inputs.tree,
+            external_regressors=(
+                self.inputs.external_regressors
+                if isdefined(self.inputs.external_regressors)
+                else None
+            ),
+            ica_method=self.inputs.ica_method,
+            n_robust_runs=self.inputs.n_robust_runs,
             tedpca=self.inputs.tedpca,
             fixed_seed=self.inputs.fixed_seed,
             maxit=self.inputs.maxit,
@@ -209,6 +268,9 @@ class Tedana(SimpleInterface):
             gscontrol=self.inputs.gscontrol,
             png_cmap=self.inputs.png_cmap,
             n_threads=self.inputs.n_threads,
+            backend=self.inputs.backend,
+            t2smap=self.inputs.t2smap if isdefined(self.inputs.t2smap) else None,
+            mixing_file=self.inputs.mixing_file if isdefined(self.inputs.mixing_file) else None,
             overwrite=True,
         )
 

@@ -224,6 +224,135 @@ def test_init_single_run_wf_raw_echoes_no_transforms(tmp_path):
             init_single_run_wf(collect_bold_files('01')[0])
 
 
+def test_init_single_run_wf_external_regressors():
+    """A tree that uses external regressors gets them from fMRIPrep's confounds."""
+    from pathlib import Path
+
+    from tedana.utils import get_resource_path
+
+    from fmripost_tedana import config
+
+    tree = Path(
+        get_resource_path(),
+        'decision_trees',
+        'demo_external_regressors_single_model.json',
+    )
+    with mock_config():
+        run_wf = init_single_run_wf(collect_bold_files('01')[0])
+        assert run_wf.get_node('tedana_wf.combine_regressors') is None
+
+        config.workflow.tree = str(tree)
+        try:
+            run_wf = init_single_run_wf(collect_bold_files('01')[0])
+        finally:
+            config.workflow.tree = 'tedana_orig'
+
+        # Every column of fMRIPrep's confounds, by default (the tree selects them)
+        combine = run_wf.get_node('tedana_wf.combine_regressors')
+        assert [os.path.basename(f) for f in combine.inputs.regressors_files] == [
+            'sub-01_task-rest_desc-confounds_timeseries.tsv',
+        ]
+        assert combine.inputs.columns == [None]
+        assert 'external regressors (confounds)' in run_wf.get_node('tedana_wf').__desc__
+
+
+def _add_fmriprep_t2star():
+    """Add fMRIPrep's T2* map, in the BOLD reference, to the mock dataset."""
+    from pathlib import Path
+
+    from fmripost_tedana import config
+
+    func_dir = Path(config.execution.bids_dir) / 'sub-01' / 'func'
+    mask = func_dir / 'sub-01_task-rest_desc-brain_mask.nii.gz'
+    t2star = func_dir / 'sub-01_task-rest_space-boldref_T2starmap.nii.gz'
+    t2star.write_bytes(mask.read_bytes())
+    return t2star
+
+
+def test_init_single_run_wf_fmriprep_t2star():
+    """fMRIPrep's T2* map is used by default, and then tedana writes no S0 map."""
+    with mock_config():
+        t2star = _add_fmriprep_t2star()
+        run_wf = init_single_run_wf(collect_bold_files('01')[0])
+        tedana_wf = run_wf.get_node('tedana_wf')
+        assert tedana_wf.get_node('tedana').inputs.t2smap == str(t2star)
+        assert tedana_wf.get_node('ds_t2star') is not None
+        assert tedana_wf.get_node('ds_s0') is None
+        assert 'T2* was not re-estimated' in tedana_wf.__desc__
+        # The mock dataset has no fmriprep.toml, so the fit method could not be compared
+        (warning,) = tedana_wf.get_node('inputnode').inputs.warnings
+        assert "fMRIPrep's T2* fit method" in warning
+        space_wf = run_wf.get_node('outputs_space_T1w_wf')
+        if space_wf is not None:
+            assert space_wf.get_node('ds_s0') is None
+
+
+@pytest.mark.parametrize(
+    ('setting', 'value'),
+    [
+        ('force', ['t2star']),
+        ('masktype', ['dropout', 'decay']),
+        ('dummy_scans', 3),
+    ],
+)
+def test_init_single_run_wf_reestimated_t2star(setting, value):
+    """T2* is re-estimated with --force t2star, or settings that differ from fMRIPrep's."""
+    from fmripost_tedana import config
+
+    with mock_config():
+        _add_fmriprep_t2star()
+        saved = getattr(config.workflow, setting)
+        setattr(config.workflow, setting, value)
+        try:
+            run_wf = init_single_run_wf(collect_bold_files('01')[0])
+        finally:
+            setattr(config.workflow, setting, saved)
+
+        tedana_wf = run_wf.get_node('tedana_wf')
+        assert not tedana_wf.get_node('tedana').inputs.t2smap
+        assert tedana_wf.get_node('ds_s0') is not None
+        assert 'T2* and S0 were estimated' in tedana_wf.__desc__
+
+
+def test_init_single_run_wf_mixing(tmp_path):
+    """A mixing matrix from another dataset is checked against the run's volumes."""
+    import json
+
+    from fmripost_tedana import config
+
+    aroma = tmp_path / 'aroma'
+    func_dir = aroma / 'sub-01' / 'func'
+    func_dir.mkdir(parents=True)
+    (aroma / 'dataset_description.json').write_text(
+        json.dumps({'Name': 'aroma', 'BIDSVersion': '1.10.0', 'DatasetType': 'derivative'}),
+    )
+    mixing = func_dir / 'sub-01_task-rest_model-aroma_param-mixing_timeseries.tsv'
+    inputs_file = tmp_path / 'inputs.yml'
+    inputs_file.write_text(
+        'mixing: {dataset: aroma, query: {model: aroma, param: mixing, suffix: timeseries}}\n'
+        'description: Components from fMRIPost-AROMA.\n'
+    )
+    with mock_config():
+        config.workflow.tedana_inputs = inputs_file
+        config.execution.input_datasets = {'aroma': aroma}
+        try:
+            # The mock run has 10 volumes and no dummy scans
+            mixing.write_text('1\t2\n' + '0.1\t0.2\n' * 9)
+            with pytest.raises(ValueError, match='has 9 rows'):
+                init_single_run_wf(collect_bold_files('01')[0])
+
+            mixing.write_text('1\t2\n' + '0.1\t0.2\n' * 10)
+            run_wf = init_single_run_wf(collect_bold_files('01')[0])
+        finally:
+            config.workflow.tedana_inputs = None
+            config.execution.input_datasets = {}
+
+        tedana_wf = run_wf.get_node('tedana_wf')
+        assert tedana_wf.get_node('tedana').inputs.mixing_file == str(mixing)
+        assert 'were not decomposed' in tedana_wf.__desc__
+        assert 'Components from fMRIPost-AROMA.' in tedana_wf.__desc__
+
+
 def test_init_single_run_wf_tedana_inputs():
     """The run's echoes, echo times and mask are passed to tedana, in echo order."""
     with mock_config():

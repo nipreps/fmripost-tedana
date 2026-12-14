@@ -433,6 +433,9 @@ class execution(_Config):
     """An existing path to the dataset, which must be BIDS-compliant."""
     derivatives = {}
     """Path(s) to search for pre-computed derivatives"""
+    input_datasets = {}
+    """Datasets of ``--derivatives`` that the tedana inputs (``--tedana-inputs``) are found
+    in, by name. They are not searched for fMRIPrep's derivatives."""
     bids_database_dir = None
     """Path to the directory containing SQLite database indices for the input BIDS dataset."""
     bids_description_hash = None
@@ -490,6 +493,7 @@ class execution(_Config):
     _paths = (
         'bids_dir',
         'derivatives',
+        'input_datasets',
         'bids_database_dir',
         'fs_license_file',
         'layout',
@@ -557,7 +561,7 @@ class execution(_Config):
             'input': cls.bids_dir,
             'templateflow': Path(TF_LAYOUT.root),
         }
-        for deriv_name, deriv_path in cls.derivatives.items():
+        for deriv_name, deriv_path in {**cls.derivatives, **cls.input_datasets}.items():
             dataset_links[deriv_name] = deriv_path
         cls.dataset_links = dataset_links
 
@@ -579,6 +583,8 @@ del _oc_policy
 class workflow(_Config):
     """Configure the particular execution graph of this workflow."""
 
+    _paths = ('tedana_inputs',)
+
     err_on_warn = False
     """Raise an error, instead of a warning, when the pipeline's checks of its inputs
     or outputs fail."""
@@ -586,7 +592,8 @@ class workflow(_Config):
     """Force selected processing choices: ``resample`` (generate the echoes from the raw
     BOLD series even when fMRIPrep wrote them, and resample tedana's outputs to every
     output space instead of denoising fMRIPrep's series there), ``slicetiming`` or
-    ``fmap-jacobian`` (apply them to the raw echoes whatever fMRIPrep's records say)."""
+    ``fmap-jacobian`` (apply them to the raw echoes whatever fMRIPrep's records say),
+    or ``t2star`` (estimate T2* and S0 with tedana instead of using fMRIPrep's T2* map)."""
     ignore = []
     """Ignore selected aspects of the input dataset: ``slicetiming`` or
     ``fmap-jacobian`` (do not apply them to the raw echoes, whatever fMRIPrep's records
@@ -601,18 +608,35 @@ class workflow(_Config):
     acquisition time. 0 indicates the start, 0.5 the midpoint, and 1 the end
     of acquisition. The alias `start` corresponds to 0, and `middle` to 0.5.
     The default value is 0.5."""
-    fittype = 'loglin'
-    """T2*/S0 fitting method of tedana (``loglin`` or ``curvefit``)."""
+    masktype = ['dropout']
+    """Methods by which tedana defines its adaptive mask (``dropout`` and/or ``decay``,
+    or ``none``)."""
+    fittype = 'curvefit'
+    """T2*/S0 fitting method of tedana (``loglin`` or ``curvefit``), by default
+    fMRIPrep's."""
+    tedana_inputs = None
+    """YAML file of queries for the files given to tedana (see
+    :mod:`fmripost_tedana.utils.tedana_inputs`)."""
+    interpolate_failing_voxels = False
+    """Interpolate T2* and S0 in the voxels where tedana's monoexponential fit failed."""
     combmode = 't2s'
     """Combination scheme of tedana for the echoes."""
     tedpca = 'aic'
     """Component selection method for tedana's PCA, a fraction of variance, or a number."""
     tree = 'tedana_orig'
-    """Decision tree tedana uses to classify components (a packaged tree or a JSON file)."""
+    """Decision tree tedana uses to classify components (a packaged tree or a JSON file).
+    The external regressors a tree uses are taken from fMRIPrep's confounds."""
+    n_independent_echos = None
+    """Number of independent echoes in tedana's goodness-of-fit metrics (by default, the
+    number of echoes)."""
+    ica_method = 'fastica'
+    """ICA method of tedana (``fastica`` or ``robustica``)."""
+    n_robust_runs = 30
+    """Number of runs of FastICA with :py:attr:`ica_method` ``robustica``."""
     maxit = 500
     """Maximum number of iterations of tedana's ICA."""
     maxrestart = 10
-    """Maximum number of attempts of tedana's ICA."""
+    """Maximum number of attempts of tedana's ICA (with ``fastica``)."""
     tedort = False
     """Orthogonalize rejected components w.r.t. accepted components before denoising,
     in tedana's own outputs. Without :py:attr:`denoise_method`, it requests the
@@ -625,6 +649,8 @@ class workflow(_Config):
     """Additional denoising of spatially diffuse noise by tedana (``mir`` and/or ``gsr``)."""
     png_cmap = 'coolwarm'
     """Colormap for the figures of tedana's report."""
+    backend = 'cpu'
+    """Compute backend of tedana (``cpu``, ``cuda`` or ``auto``)."""
 
 
 class loggers:

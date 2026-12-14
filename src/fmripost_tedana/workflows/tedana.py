@@ -23,9 +23,13 @@
 """Workflows to denoise multi-echo BOLD data with tedana.
 
 .. autofunction:: init_tedana_wf
+.. autofunction:: tree_uses_external_regressors
 .. autofunction:: init_carpetplot_wf
 
 """
+
+from functools import cache
+from pathlib import Path
 
 from nipype.interfaces import utility as niu
 from nipype.pipeline import engine as pe
@@ -75,6 +79,26 @@ def denoised_outputs() -> tuple:
     )
 
 
+@cache
+def tree_uses_external_regressors(tree: str) -> bool:
+    """Whether a decision tree compares the components to external regressors.
+
+    Such a tree has an ``external_regressor_config``. ``tree`` is a tree packaged with
+    tedana, a JSON file, or a URL, which tedana loads and validates as it will when it runs.
+
+    >>> tree_uses_external_regressors('tedana_orig')
+    False
+    """
+    import tempfile
+
+    from tedana.selection.component_selector import load_config
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tree_config = load_config(tree, out_dir=tmpdir)
+
+    return bool(tree_config.get('external_regressor_config'))
+
+
 def init_tedana_wf(
     *,
     bold_file: str,
@@ -82,6 +106,12 @@ def init_tedana_wf(
     skip_vols: int,
     mem_gb: float,
     native_outputs: bool = True,
+    tree: str | None = None,
+    t2star: str | None = None,
+    t2star_source: str | None = None,
+    mixing: str | None = None,
+    external_regressors: dict | None = None,
+    inputs_description: str | None = None,
     name: str = 'tedana_wf',
 ):
     """Denoise the echoes of one multi-echo BOLD run with tedana.
@@ -121,6 +151,21 @@ def init_tedana_wf(
         Whether to write tedana's images, and the denoised series, in the BOLD reference
         (``func``; the denoised series are computed for the carpet plots either way).
         Its tables (the ICA mixing matrix and the component metrics) are always written.
+    tree : :obj:`str` or None
+        Decision tree (by default, ``--tree``).
+    t2star : :obj:`str` or None
+        T2* map in the BOLD reference, given to tedana instead of estimating T2* and S0.
+        Without it, there is no S0 map.
+    t2star_source : :obj:`str` or None
+        Where ``t2star`` comes from: ``'fmriprep'``, or the name of its dataset.
+    mixing : :obj:`str` or None
+        ICA mixing matrix, given to tedana instead of running its PCA and ICA.
+    external_regressors : :obj:`dict` or None
+        Files of external regressors, as ``{name: (TSV, columns or None)}``, combined into
+        one TSV for tedana, when the decision tree uses them
+        (see :func:`tree_uses_external_regressors`).
+    inputs_description : :obj:`str` or None
+        Description of the inputs, from ``--tedana-inputs``, added to the boilerplate.
     name : :obj:`str`
         Name of the workflow.
 
@@ -175,26 +220,98 @@ def init_tedana_wf(
     if skip_vols:
         dummy_desc = f'The first {skip_vols} volumes were removed as non-steady states.\n'
 
+    masktype = config.workflow.masktype or ['dropout']
+    if 'none' in masktype:
+        mask_desc = "All of the echoes were used in every voxel of *fMRIPrep*'s brain mask.\n"
+    else:
+        mask_criteria = {
+            'dropout': 'signal dropout',
+            'decay': 'the absence of signal decay across echoes',
+        }
+        mask_desc = (
+            'An adaptive mask identified, in each voxel, the echoes with good signal, '
+            f'based on {" and ".join(mask_criteria[method] for method in masktype)}.\n'
+        )
+
+    tree = tree or config.workflow.tree
     fit_desc = 'log-linear' if config.workflow.fittype == 'loglin' else 'monoexponential'
+    if t2star_source == 'fmriprep':
+        t2star_desc = (
+            f'T2* was not re-estimated: the echoes were combined with a weighted average, '
+            f'with weights based on the T2* map that *fMRIPrep* had estimated with a {fit_desc} '
+            "fit, with *tedana*'s `t2smap` [@posse1999].\n"
+        )
+    elif t2star:
+        t2star_desc = (
+            'The echoes were combined with a weighted average, with weights based on a T2* '
+            f'map from the "{t2star_source}" dataset [@posse1999].\n'
+        )
+    else:
+        t2star_desc = (
+            f'T2* and S0 were estimated in each voxel with a {fit_desc} fit to the echoes, and '
+            'the echoes were combined with a weighted average, with weights based on the '
+            'estimated T2* [@posse1999].\n'
+        )
+        if config.workflow.fittype == 'curvefit' and config.workflow.interpolate_failing_voxels:
+            t2star_desc += (
+                'In the voxels where the fit failed, T2* and S0 were interpolated from their '
+                'nearest neighbors where it did not.\n'
+            )
+
     # The master seed is set when the configuration is initialized;
     # otherwise (e.g., when building the workflow for the documentation) use tedana's default
     seed = config.seeds.master if config.seeds.master is not None else 42
+    if config.workflow.ica_method == 'robustica':
+        ica_desc = (
+            f'with *robustica* [@anglada2022robustica], which ran FastICA '
+            f'{config.workflow.n_robust_runs} times and clustered the components of the runs '
+            f'into robust ones (random seed: {seed})'
+        )
+        iterations_desc = (
+            f'Each run of FastICA ran for at most {config.workflow.maxit} iterations.\n'
+        )
+    else:
+        ica_desc = f'(random seed: {seed})'
+        iterations_desc = (
+            f'The ICA ran for at most {config.workflow.maxit} iterations, and was restarted '
+            f'with a new seed at most {config.workflow.maxrestart} times if it did not converge '
+            'or if no component was classified as BOLD-like.\n'
+        )
+
+    if mixing:
+        ica_sentence = (
+            'The optimally combined data were not decomposed: the components of a given ICA '
+            f'mixing matrix ({Path(mixing).name}) were used.\n'
+        )
+        iterations_desc = ''
+    else:
+        ica_sentence = (
+            'The optimally combined data were decomposed with a principal component analysis '
+            f'(PCA), for which {tedpca_desc}, then with an independent component analysis (ICA) '
+            f'{ica_desc}.\n'
+        )
+
+    external_desc = ''
+    if external_regressors:
+        external_desc = (
+            ', and on their fit to external regressors '
+            f'({", ".join(sorted(external_regressors))}), as the tree specifies'
+        )
+
+    tree_name = Path(tree).name if Path(tree).suffix == '.json' else tree
+    extra_desc = f'{inputs_description.strip()}\n' if inputs_description else ''
     workflow.__desc__ = f"""\
 The {len(echo_times)} echoes of the BOLD series (echo times: {echo_times_desc} ms) were \
 denoised with *tedana* {tedana_version} [@tedana; @kundu2012; @kundu2013].
-{dummy_desc}An adaptive mask identified, in each voxel, the echoes with good signal.
-T2* and S0 were estimated in each voxel with a {fit_desc} fit to the echoes, and the echoes \
-were combined with a weighted average, with weights based on the estimated T2* [@posse1999].
-The optimally combined data were decomposed with a principal component analysis (PCA), \
-for which {tedpca_desc}, then with an independent component analysis (ICA) \
-(random seed: {seed}).
-The ICA components were classified as BOLD-like or noise with the "{config.workflow.tree}" \
-decision tree, based on the TE-dependence of their signal.
+{dummy_desc}{mask_desc}\
+{t2star_desc}\
+{ica_sentence}\
+The ICA components were classified as BOLD-like or noise with the "{tree_name}" \
+decision tree, based on the TE-dependence of their signal{external_desc}.
 {_denoising_desc()}\
-The ICA ran for at most {config.workflow.maxit} iterations, and was restarted with a new \
-seed at most {config.workflow.maxrestart} times if it did not converge or if no component \
-was classified as BOLD-like.
+{iterations_desc}\
 {_options_desc()}\
+{extra_desc}\
 The methods of each run, as described by *tedana* (including the numbers of components), \
 are in the run's section of this report.
 """
@@ -218,10 +335,14 @@ are in the run's section of this report.
         Tedana(
             echo_times=echo_times,
             dummy_scans=skip_vols,
+            masktype=list(config.workflow.masktype),
             fittype=config.workflow.fittype,
+            interpolate_failing_voxels=config.workflow.interpolate_failing_voxels,
             combmode=config.workflow.combmode,
             tedpca=config.workflow.tedpca,
-            tree=config.workflow.tree,
+            tree=str(tree),
+            ica_method=config.workflow.ica_method,
+            n_robust_runs=config.workflow.n_robust_runs,
             fixed_seed=seed,
             maxit=config.workflow.maxit,
             maxrestart=config.workflow.maxrestart,
@@ -229,11 +350,39 @@ are in the run's section of this report.
             gscontrol=config.workflow.gscontrol,
             png_cmap=config.workflow.png_cmap,
             n_threads=n_threads,
+            backend=config.workflow.backend,
         ),
         name='tedana',
         mem_gb=mem_gb,
         n_procs=n_threads,
     )
+    if config.workflow.n_independent_echos is not None:
+        tedana.inputs.n_independent_echos = config.workflow.n_independent_echos
+
+    if t2star:
+        tedana.inputs.t2smap = t2star
+
+    if mixing:
+        tedana.inputs.mixing_file = mixing
+
+    if external_regressors:
+        from fmripost_tedana.utils.tedana_inputs import combine_regressors
+
+        names = sorted(external_regressors)
+        combine = pe.Node(
+            niu.Function(
+                function=combine_regressors,
+                input_names=['regressors_files', 'columns', 'names'],
+                output_names=['out_file'],
+            ),
+            name='combine_regressors',
+        )
+        combine.inputs.regressors_files = [external_regressors[name][0] for name in names]
+        combine.inputs.columns = [external_regressors[name][1] for name in names]
+        combine.inputs.names = names
+        workflow.connect([(combine, tedana, [('out_file', 'external_regressors')])])
+
+    has_s0 = not t2star
     workflow.connect([
         (inputnode, tedana, [
             ('echo_files', 'in_files'),
@@ -242,17 +391,21 @@ are in the run's section of this report.
         (tedana, outputnode, [
             ('optcom', 'optcom'),
             ('t2star', 't2star'),
-            ('s0', 's0'),
             ('ica_mixing', 'ica_mixing'),
             ('metrics', 'metrics'),
         ]),
     ])  # fmt:skip
+    if has_s0:
+        workflow.connect([(tedana, outputnode, [('s0', 's0')])])
 
     derivatives = TABULAR_DERIVATIVES
     if native_outputs:
         derivatives = NATIVE_DERIVATIVES + TABULAR_DERIVATIVES
 
     for output, entities in derivatives:
+        if output == 's0' and not has_s0:
+            continue
+
         ds_output = pe.Node(
             DerivativesDataSink(
                 base_directory=config.execution.output_dir,
@@ -680,6 +833,12 @@ def _options_desc():
         options.append(
             "In *tedana*'s own outputs and report, the rejected components were orthogonalized "
             'with respect to the accepted components before denoising.'
+        )
+
+    if config.workflow.n_independent_echos is not None:
+        options.append(
+            'The goodness-of-fit metrics of the components (F statistics) assumed '
+            f'{config.workflow.n_independent_echos} independent echoes.'
         )
 
     return ''.join(f'{option}\n' for option in options)

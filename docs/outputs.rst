@@ -124,6 +124,9 @@ They describe the combined echoes, so they have no ``echo`` entity::
   - ``orthaggr``: the part of the rejected components that is orthogonal to the accepted
     ones is regressed out. This is *tedana*'s denoising with ``--tedort``.
 - ``T2starmap`` and ``S0map``: the T2* (in seconds) and S0 estimated in each voxel.
+  When *fMRIPrep*'s T2* map is used (see :ref:`tedana_inputs`), ``T2starmap`` is
+  *fMRIPrep*'s, and there is no ``S0map``: *fMRIPrep* writes none, and *tedana* does not
+  estimate S0 when it is given a T2* map.
 - ``desc-adaptiveGoodSignal_mask``: the number of echoes with good signal in each voxel.
 - ``desc-ICA_components`` and ``desc-ICA_mixing``: the maps and time series of
   the ICA components.
@@ -158,7 +161,13 @@ fit T2* and combined the echoes as *tedana* did.
 *fMRIPrep* combines them with a T2*-weighted average (``--combmode t2s``), with T2* fit
 with its ``--me-t2s-fit-method`` (``curvefit`` by default), which is read from
 its configuration file (``sub-<label>/log/<run>/fmriprep.toml``).
-When these differ from ``--fittype`` and ``--combmode`` (``loglin`` and ``t2s`` by default),
+When *tedana* used *fMRIPrep*'s T2* map (the default, see :ref:`tedana_inputs`), the echoes
+were weighted with the same T2* as in *fMRIPrep*, and the fit method is not compared.
+The data still differ slightly: *tedana*'s adaptive mask, which sets how many echoes are
+combined in each voxel, is made within the brain mask, while *fMRIPrep* dilates the brain
+mask by two voxels, so the two can differ, mostly at the edge of the brain.
+Otherwise, when these differ from ``--fittype`` and ``--combmode`` (``curvefit`` and ``t2s``
+by default, as in *fMRIPrep*),
 when *tedana* removed the global signal (``--gscontrol gsr``),
 or when the configuration file is not found,
 a warning is logged and shown in the summary of the run in the visual report

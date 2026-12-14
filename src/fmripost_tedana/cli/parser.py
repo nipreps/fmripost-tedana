@@ -127,6 +127,15 @@ def _build_parser(**kwargs):
 
         return number
 
+    def _n_robust_runs(value, parser):
+        """Check the value of ``--n-robust-runs`` with tedana's own check."""
+        from tedana.workflows.parser_utils import check_n_robust_runs_value
+
+        try:
+            return check_n_robust_runs_value(value, is_parser=False)
+        except ValueError as err:
+            raise parser.error(f'{err} Received {value}.') from None
+
     def _slice_time_ref(value, parser):
         """Parse a slice-time reference, as fMRIPrep's ``--slice-time-ref`` does."""
         value = {'start': 0, 'middle': 0.5}.get(value, value)
@@ -219,6 +228,7 @@ def _build_parser(**kwargs):
     BIDSFilter = partial(_bids_filter, parser=parser)
     SliceTimeRef = partial(_slice_time_ref, parser=parser)
     TedPCA = partial(_tedpca, parser=parser)
+    NRobustRuns = partial(_n_robust_runs, parser=parser)
 
     # Arguments as specified by BIDS-Apps
     # required, positional arguments
@@ -455,7 +465,7 @@ def _build_parser(**kwargs):
         action='store',
         nargs='+',
         default=[],
-        choices=['resample', 'slicetiming', 'fmap-jacobian'],
+        choices=['resample', 'slicetiming', 'fmap-jacobian', 't2star'],
         help=(
             'Force selected processing choices, overriding automatic selections '
             '(a space delimited list).\n'
@@ -464,7 +474,9 @@ def _build_parser(**kwargs):
             "denoising fMRIPrep's series in that space, so that all outputs come from one "
             'resampling pipeline\n'
             ' * slicetiming: slice-timing correct the raw echoes to --slice-time-ref\n'
-            ' * fmap-jacobian: modulate fieldmap correction by the Jacobian'
+            ' * fmap-jacobian: modulate fieldmap correction by the Jacobian\n'
+            " * t2star: estimate T2* and S0 with tedana, instead of using fMRIPrep's T2* map "
+            '(or the T2* map of --tedana-inputs)'
         ),
     )
     g_resample.add_argument(
@@ -519,15 +531,56 @@ def _build_parser(**kwargs):
 
     g_tedana = parser.add_argument_group('Options for running tedana')
     g_tedana.add_argument(
+        '--masktype',
+        action='store',
+        nargs='+',
+        choices=['dropout', 'decay', 'none'],
+        default=['dropout'],
+        help=(
+            "Method(s) by which tedana defines its adaptive mask, within fMRIPrep's brain mask. "
+            'The adaptive mask identifies, in each voxel, the echoes with good signal. '
+            '"dropout" removes voxels with much lower signal than other voxels within each '
+            'echo. "decay" removes voxels where the signal does not decay across echoes. '
+            '"none" uses every echo in every voxel of the brain mask.'
+        ),
+    )
+    g_tedana.add_argument(
         '--fittype',
         action='store',
         choices=['loglin', 'curvefit'],
-        default='loglin',
+        default='curvefit',
         help=(
             'Desired T2*/S0 fitting method. '
             '"loglin" means that a linear model is fit to the log of the data. '
             '"curvefit" means that a more computationally demanding monoexponential model '
-            'is fit to the raw data.'
+            "is fit to the raw data. The default is fMRIPrep's (--me-t2s-fit-method). "
+            "fMRIPrep's T2* map is used, instead of being re-estimated, when fMRIPrep "
+            'fit T2* with this method (see --force t2star).'
+        ),
+    )
+    g_tedana.add_argument(
+        '--tedana-inputs',
+        action='store',
+        metavar='FILE',
+        type=IsFile,
+        default=None,
+        help=(
+            'YAML file of queries for the files given to tedana for each run: a T2* map '
+            '(t2star), an ICA mixing matrix (mixing), a decision tree (tree), and external '
+            'regressors (external_regressors), in fMRIPrep\'s derivatives ("preprocessed") '
+            'or in datasets named with --derivatives NAME=PATH. Entries left out keep '
+            "fMRIPost-tedana's defaults (fMRIPrep's T2* map and confounds), and entries set "
+            'to null are not used. See the documentation for the format.'
+        ),
+    )
+    g_tedana.add_argument(
+        '--interpolate-failing-voxels',
+        action='store_true',
+        default=False,
+        help=(
+            'With --fittype curvefit, replace the T2* and S0 values of the voxels where the '
+            'monoexponential fit failed with values interpolated from their nearest neighbors '
+            'where it did not. Ignored with --fittype loglin.'
         ),
     )
     g_tedana.add_argument(
@@ -561,8 +614,43 @@ def _build_parser(**kwargs):
         help=(
             'Decision tree to use. You may use a packaged tree '
             '(tedana_orig, meica, minimal) or supply a JSON file '
-            'which matches the decision tree file specification.'
+            'which matches the decision tree file specification. '
+            'If the tree compares the components to external regressors '
+            '(its "external_regressor_config"), they are taken from the columns of '
+            "fMRIPrep's confounds file of each run (e.g., trans_x or csf), "
+            "which the tree's regressor names must match."
         ),
+    )
+    g_tedana.add_argument(
+        '--n-independent-echos',
+        action='store',
+        metavar='INT',
+        type=PositiveInt,
+        default=None,
+        help=(
+            'Number of independent echoes used in the goodness-of-fit metrics (F statistics). '
+            'Primarily used for EPTI acquisitions, which have dependency across echoes. '
+            'By default, the number of echoes.'
+        ),
+    )
+    g_tedana.add_argument(
+        '--ica-method',
+        action='store',
+        choices=['fastica', 'robustica'],
+        default='fastica',
+        help=(
+            'ICA method. "fastica" runs FastICA once, with the random seed. '
+            '"robustica" runs FastICA --n-robust-runs times and clusters the components, '
+            'to overcome the randomness of FastICA; it is slower.'
+        ),
+    )
+    g_tedana.add_argument(
+        '--n-robust-runs',
+        action='store',
+        metavar='[5-500]',
+        type=NRobustRuns,
+        default=30,
+        help='Number of runs of FastICA with --ica-method robustica.',
     )
     g_tedana.add_argument(
         '--maxit',
@@ -581,7 +669,8 @@ def _build_parser(**kwargs):
         help=(
             'Maximum number of attempts for ICA. If ICA fails to converge, '
             'the fixed seed will be updated and ICA will be run again. '
-            'If convergence is achieved before maxrestart attempts, ICA will finish early.'
+            'If convergence is achieved before maxrestart attempts, ICA will finish early. '
+            'Only used with --ica-method fastica.'
         ),
     )
     g_tedana.add_argument(
@@ -631,6 +720,17 @@ def _build_parser(**kwargs):
         type=str,
         default='coolwarm',
         help="Colormap for the figures of tedana's report",
+    )
+    g_tedana.add_argument(
+        '--backend',
+        action='store',
+        choices=['cpu', 'cuda', 'auto'],
+        default='cpu',
+        help=(
+            "tedana's compute backend. CUDA currently accelerates only the T2*/S0 estimation "
+            'with --fittype curvefit. "auto" uses CUDA when it is available, and otherwise '
+            'the CPU.'
+        ),
     )
 
     g_carbon = parser.add_argument_group('Options for carbon usage tracking')
@@ -783,6 +883,39 @@ def _explicit_dests(parser, args=None, namespace=None):
     return set(vars(explicit))
 
 
+def _check_tedana_inputs(parser):
+    """Load ``--tedana-inputs``, and set aside the datasets its queries search.
+
+    The datasets the inputs are found in are named with ``--derivatives NAME=PATH``, but
+    are not fMRIPrep's derivatives: they are moved to ``execution.input_datasets``.
+    """
+    from fmripost_tedana.utils.tedana_inputs import load_tedana_inputs
+
+    try:
+        inputs = load_tedana_inputs(config.workflow.tedana_inputs)
+    except ValueError as err:
+        parser.error(str(err))
+
+    from fmripost_tedana.utils.tedana_inputs import input_datasets
+
+    derivatives = dict(config.execution.derivatives or {})
+    datasets = dict(config.execution.input_datasets or {})
+    for name in input_datasets(inputs):
+        if name in derivatives:
+            datasets[name] = derivatives.pop(name)
+        elif name not in datasets:
+            parser.error(
+                f'The tedana inputs are searched for in a dataset named "{name}", which must be '
+                f'given with `--derivatives {name}=PATH`.'
+            )
+
+    config.execution.derivatives = derivatives
+    config.execution.input_datasets = datasets
+
+    if inputs.tree is not None and config.workflow.tree != 'tedana_orig':
+        parser.error('The decision tree is set both with `--tree` and in `--tedana-inputs`.')
+
+
 def parse_args(args=None, namespace=None):
     """Parse args and run further checks on the command line."""
 
@@ -825,6 +958,12 @@ def parse_args(args=None, namespace=None):
             f'Cannot force and ignore {names} at the same time. '
             'Remove them from either the `--force` or the `--ignore` option.'
         )
+
+    masktype = config.workflow.masktype or ()
+    if 'none' in masktype and len(set(masktype)) > 1:
+        parser.error('`--masktype none` cannot be combined with other mask types.')
+
+    _check_tedana_inputs(parser)
 
     if not config.execution.notrack:
         import importlib.util
