@@ -280,12 +280,12 @@ def init_single_run_wf(bold_file):
     preprocessed echo in derivatives-only mode. Outputs and workflows are named without
     the ``echo`` entity.
     """
-    from fmriprep.utils.misc import estimate_bold_mem_usage
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
 
     from fmripost_tedana.utils import fmriprep_records as records
     from fmripost_tedana.utils.bids import fmriprep_combination_warnings, get_echo_times
     from fmripost_tedana.utils.collect import collect_run, drop_echo
+    from fmripost_tedana.utils.misc import estimate_bold_mem_usage
     from fmripost_tedana.utils.planning import get_output_spaces
     from fmripost_tedana.workflows.echoes import init_raw_echoes_wf, select_echoes
     from fmripost_tedana.workflows.outputs import (
@@ -590,8 +590,7 @@ def init_carpetplots(
     echo_file,
 ):
     """Plot tedana's series in the BOLD reference with fMRIPrep's carpet plots."""
-    from fmriprep.utils.misc import estimate_bold_mem_usage
-
+    from fmripost_tedana.utils.misc import estimate_bold_mem_usage
     from fmripost_tedana.workflows.tedana import denoised_outputs, init_carpetplot_wf
 
     std2anat = _mni2009c_to_anat(run_inputs)
