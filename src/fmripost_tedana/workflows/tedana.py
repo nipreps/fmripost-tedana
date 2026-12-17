@@ -611,7 +611,7 @@ def init_carpetplot_wf(
     anat_dseg
         fMRIPrep's anatomical segmentation (``dseg`` segmentation).
     """
-    from fmriprep.interfaces.confounds import FMRISummary
+    from fmripost.interfaces.confounds import FMRISummary
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
     from niworkflows.interfaces.fixes import FixHeaderApplyTransforms as ApplyTransforms
     from templateflow.api import get as get_template
