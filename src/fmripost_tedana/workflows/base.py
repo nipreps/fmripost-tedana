@@ -115,12 +115,12 @@ def init_single_subject_wf(subject_id: str):
     subject_id : :obj:`str`
         Subject label for this single-subject workflow.
     """
+    from fmripost.utils.collect import drop_echo
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
     from niworkflows.interfaces.bids import BIDSInfo
 
     from fmripost_tedana.interfaces.bids import DerivativesDataSink
     from fmripost_tedana.interfaces.reportlets import AboutSummary, SubjectSummary
-    from fmripost_tedana.utils.collect import drop_echo
 
     spaces = config.workflow.spaces
 
@@ -244,8 +244,9 @@ def collect_bold_files(subject_id: str) -> list[str]:
     (see :func:`~fmripost_tedana.utils.bids.collect_echoes`).
     Both are restricted by :func:`~fmripost_tedana.workflows.runs.bold_filters`.
     """
+    from fmripost.utils.collect import first_echoes, run_echoes
+
     from fmripost_tedana.utils.bids import collect_echoes
-    from fmripost_tedana.utils.collect import first_echoes, run_echoes
     from fmripost_tedana.workflows import runs
 
     if config.execution.derivatives:
@@ -269,7 +270,7 @@ def init_single_run_wf(bold_file):
     """Set up a single-run workflow for fMRIPost-tedana.
 
     The run's inputs are collected from the fMRIPrep derivatives with *nipost*
-    (:func:`~fmripost_tedana.utils.collect.collect_run`). tedana denoises the echoes of
+    (:func:`~fmripost.utils.collect.collect_run`). tedana denoises the echoes of
     the run in its BOLD reference (``func``): fMRIPrep's preprocessed echoes, or else the
     raw echoes, generated as fMRIPrep would have
     (:mod:`~fmripost_tedana.workflows.echoes`).
@@ -280,13 +281,14 @@ def init_single_run_wf(bold_file):
     preprocessed echo in derivatives-only mode. Outputs and workflows are named without
     the ``echo`` entity.
     """
+    from fmripost.utils import fmriprep_records as records
+    from fmripost.utils.collect import collect_run, drop_echo
+    from fmripost.utils.misc import estimate_bold_mem_usage
+    from fmripost.utils.planning import get_output_spaces
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
 
-    from fmripost_tedana.utils import fmriprep_records as records
     from fmripost_tedana.utils.bids import fmriprep_combination_warnings, get_echo_times
-    from fmripost_tedana.utils.collect import collect_run, drop_echo
-    from fmripost_tedana.utils.misc import estimate_bold_mem_usage
-    from fmripost_tedana.utils.planning import get_output_spaces
+    from fmripost_tedana.utils.processing import PROCESSING_SPACE, REQUIRED_REFERENCES
     from fmripost_tedana.workflows.echoes import init_raw_echoes_wf, select_echoes
     from fmripost_tedana.workflows.outputs import (
         init_cifti_outputs_wf,
@@ -318,6 +320,8 @@ def init_single_run_wf(bold_file):
     run_inputs = collect_run(
         bold_file,
         fmriprep_dirs=datasets,
+        processing_space=PROCESSING_SPACE,
+        required_references=REQUIRED_REFERENCES,
         references=output_spaces,
         cifti_density=config.workflow.cifti_output or None,
         filters=config.execution.bids_filters,
@@ -484,7 +488,7 @@ def _generation_warnings(generation, *, fmap_id=None) -> list[str]:
 
     Examples
     --------
-    >>> from fmripost_tedana.utils.planning import StcDecision
+    >>> from fmripost.utils.planning import StcDecision
     >>> from fmripost_tedana.workflows.runs import Generation
     >>> stc = StcDecision(apply=False, tzero=None, slice_timing=None, source='ignore')
     >>> generation = Generation(stc=stc, stc_skip_vols=None, jacobian=False, fallback_trt=None)
@@ -530,7 +534,7 @@ def _outputs_desc(plans, cifti_density=None, has_s0=True) -> str:
 
     Examples
     --------
-    >>> from fmripost_tedana.utils.planning import SpacePlan
+    >>> from fmripost.utils.planning import SpacePlan
     >>> plans = [
     ...     SpacePlan(space='func', spec={}, action='generate', kind='func'),
     ...     SpacePlan(space='T1w', spec={}, action='collect', kind='anat'),
@@ -540,7 +544,8 @@ def _outputs_desc(plans, cifti_density=None, has_s0=True) -> str:
     >>> 'S0' in _outputs_desc(plans, has_s0=False)
     False
     """
-    from fmripost_tedana.workflows.resampling import _nipost_version
+    from fmripost.workflows.resampling import _nipost_version
+
     from fmripost_tedana.workflows.tedana import denoising_methods
 
     denoised = bool(denoising_methods())
@@ -590,7 +595,8 @@ def init_carpetplots(
     echo_file,
 ):
     """Plot tedana's series in the BOLD reference with fMRIPrep's carpet plots."""
-    from fmripost_tedana.utils.misc import estimate_bold_mem_usage
+    from fmripost.utils.misc import estimate_bold_mem_usage
+
     from fmripost_tedana.workflows.tedana import denoised_outputs, init_carpetplot_wf
 
     std2anat = _mni2009c_to_anat(run_inputs)
@@ -756,8 +762,8 @@ def _tedana_run_inputs(
         Keyword arguments of :func:`~fmripost_tedana.workflows.tedana.init_tedana_wf`.
     """
     import nibabel as nb
+    from fmripost.utils import fmriprep_records as records
 
-    from fmripost_tedana.utils import fmriprep_records as records
     from fmripost_tedana.utils.bids import fmriprep_t2star_mismatches
     from fmripost_tedana.utils.tedana_inputs import (
         PREPROCESSED,

@@ -38,7 +38,6 @@ Workflows
 .. automodule:: fmripost_tedana.workflows.tedana
 .. automodule:: fmripost_tedana.workflows.echoes
 .. automodule:: fmripost_tedana.workflows.outputs
-.. automodule:: fmripost_tedana.workflows.resampling
 
 Inputs of tedana
 ----------------

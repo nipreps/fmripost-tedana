@@ -49,8 +49,8 @@ Generation of the raw echoes
 
 Each raw echo is processed as *fMRIPrep* processed the run, with *nipost*'s shared
 resampling workflows
-(:py:func:`~fmripost_tedana.workflows.resampling.init_bold_minimal_wf` and
-:py:func:`~fmripost_tedana.workflows.resampling.init_bold_resample_wf`).
+(:py:func:`~fmripost.workflows.resampling.init_bold_minimal_wf` and
+:py:func:`~fmripost.workflows.resampling.init_bold_resample_wf`).
 It is slice-timing corrected with AFNI's ``3dTshift`` if *fMRIPrep* corrected the run,
 as recorded in the sidecars of its preprocessed BOLD series or in its configuration file
 (``fmriprep.toml``), to the same reference time.

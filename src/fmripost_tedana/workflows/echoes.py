@@ -25,9 +25,9 @@
 fMRIPrep writes the preprocessed BOLD series of each echo, in the run's BOLD reference,
 with ``--me-output-echos``. Without them (or with ``--force resample``), each raw echo is
 brought into the BOLD reference with the machinery shared by the fMRIPost pipelines:
-slice-timing corrected as fMRIPrep did (:func:`~fmripost_tedana.workflows.resampling.\
+slice-timing corrected as fMRIPrep did (:func:`~fmripost.workflows.resampling.\
 init_bold_minimal_wf`), and resampled in one step with fMRIPrep's head-motion transforms and
-fieldmap (:func:`~fmripost_tedana.workflows.resampling.init_bold_resample_wf`), as fMRIPrep
+fieldmap (:func:`~fmripost.workflows.resampling.init_bold_resample_wf`), as fMRIPrep
 resamples the echoes it writes.
 
 .. autofunction:: select_echoes
@@ -38,10 +38,9 @@ resamples the echoes it writes.
 
 from pathlib import Path
 
+from fmripost.utils.planning import SpacePlan
 from nipype.interfaces import utility as niu
 from nipype.pipeline import engine as pe
-
-from fmripost_tedana.utils.planning import SpacePlan
 
 #: The plan of each echo generated from the raw data: resampled into the run's BOLD
 #: reference (fMRIPrep's ``func`` space), where tedana runs
@@ -53,7 +52,7 @@ def missing_for_echoes(run_inputs) -> list[str]:
 
     Examples
     --------
-    >>> from fmripost_tedana.utils.collect import RunInputs
+    >>> from fmripost.utils.collect import RunInputs
     >>> missing_for_echoes(RunInputs(bold_file='bold.nii.gz', entities={}, hmc='hmc.txt'))
     ['boldref-space brain mask', 'coregistration BOLD reference']
     >>> missing_for_echoes(
@@ -116,9 +115,9 @@ def select_echoes(
 
     """
     import nibabel as nb
+    from fmripost.utils.collect import run_echoes
 
     from fmripost_tedana.utils.bids import collect_echoes
-    from fmripost_tedana.utils.collect import run_echoes
 
     run_name = Path(bold_file).name
     collected = collect_echoes(fmriprep_dirs, run_inputs.entities)
@@ -179,10 +178,10 @@ def init_raw_echoes_wf(
     """Bring each raw echo of a run into its BOLD reference, as fMRIPrep would have.
 
     Each echo is validated and slice-timing corrected as fMRIPrep corrected the run
-    (:func:`~fmripost_tedana.workflows.resampling.init_bold_minimal_wf`), and resampled
+    (:func:`~fmripost.workflows.resampling.init_bold_minimal_wf`), and resampled
     into the run's BOLD reference in one step with *nipost*, with fMRIPrep's head-motion
     transforms and, when fMRIPrep applied a fieldmap to the run, its fieldmap
-    (:func:`~fmripost_tedana.workflows.resampling.init_bold_resample_wf`).
+    (:func:`~fmripost.workflows.resampling.init_bold_resample_wf`).
     How fMRIPrep processed the run (slice timing, Jacobian modulation, readout time) is
     resolved once for all echoes, from the first one
     (:func:`~fmripost_tedana.workflows.runs.resolve_generation`).
@@ -195,7 +194,7 @@ def init_raw_echoes_wf(
         Metadata of each echo.
     generation : :class:`~fmripost_tedana.workflows.runs.Generation`
         How fMRIPrep processed the run.
-    run_inputs : :class:`~fmripost_tedana.utils.collect.RunInputs`
+    run_inputs : :class:`~fmripost.utils.collect.RunInputs`
         The run's collected derivatives.
     omp_nthreads : :obj:`int`
         Threads of each resampling.
@@ -211,14 +210,14 @@ def init_raw_echoes_wf(
 
     """
     import nibabel as nb
-    from niworkflows.engine.workflows import LiterateWorkflow as Workflow
-
-    from fmripost_tedana.interfaces.nipost import estimate_resample_mem_gb
-    from fmripost_tedana.workflows.resampling import (
+    from fmripost.interfaces.nipost import estimate_resample_mem_gb
+    from fmripost.workflows.resampling import (
         get_target_grid,
         init_bold_minimal_wf,
         init_bold_resample_wf,
     )
+    from niworkflows.engine.workflows import LiterateWorkflow as Workflow
+
     from fmripost_tedana.workflows.runs import target_shape
 
     workflow = Workflow(name=name)

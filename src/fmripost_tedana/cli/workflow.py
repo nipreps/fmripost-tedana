@@ -35,13 +35,13 @@ a hard-limited memory-scope.
 def build_workflow(config_file, retval):
     """Create the Nipype Workflow that supports the whole execution graph."""
 
+    from fmripost.utils.bids import check_pipeline_version
+    from fmripost.utils.misc import check_deps
     from niworkflows.utils.bids import collect_participants
 
     from fmripost_tedana import config
     from fmripost_tedana.data import load as load_data
     from fmripost_tedana.reports.core import generate_reports
-    from fmripost_tedana.utils.bids import check_pipeline_version
-    from fmripost_tedana.utils.misc import check_deps
     from fmripost_tedana.workflows.base import init_fmripost_tedana_wf
 
     config.load(config_file)

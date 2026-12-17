@@ -67,23 +67,23 @@ def plan_outputs(run_inputs, spaces, *, force_resample: bool = False):
     anatomical-to-template transform; generating in the anatomical space also needs the
     anatomical reference and its brain mask, whose extent is the target grid.
 
-    This mirrors :func:`~fmripost_tedana.utils.planning.plan_run`, which plans the
+    This mirrors :func:`~fmripost.utils.planning.plan_run`, which plans the
     generation of combined series from the raw data, while fMRIPost-tedana generates
     its outputs from its own, in the BOLD reference.
 
     Parameters
     ----------
-    run_inputs : :class:`~fmripost_tedana.utils.collect.RunInputs`
+    run_inputs : :class:`~fmripost.utils.collect.RunInputs`
         The run's collected derivatives.
     spaces : :obj:`list` of :obj:`tuple`
         Requested output spaces, as ``(space, spec)`` pairs
-        (see :func:`~fmripost_tedana.utils.planning.get_output_spaces`).
+        (see :func:`~fmripost.utils.planning.get_output_spaces`).
     force_resample : :obj:`bool`
         Generate every space, even those fMRIPrep wrote.
 
     Returns
     -------
-    :obj:`tuple` of :class:`~fmripost_tedana.utils.planning.SpacePlan`
+    :obj:`tuple` of :class:`~fmripost.utils.planning.SpacePlan`
         One plan per space, in the requested order. Collected plans have fMRIPrep's
         ``bold`` and ``mask``; template plans have their ``anat2std`` transform.
 
@@ -95,7 +95,7 @@ def plan_outputs(run_inputs, spaces, *, force_resample: bool = False):
 
     Examples
     --------
-    >>> from fmripost_tedana.utils.collect import RunInputs
+    >>> from fmripost.utils.collect import RunInputs
     >>> run_inputs = RunInputs(
     ...     bold_file='bold.nii.gz',
     ...     entities={},
@@ -114,8 +114,8 @@ def plan_outputs(run_inputs, spaces, *, force_resample: bool = False):
     - MNI152NLin6Asym:res-2: missing anatomical-to-MNI152NLin6Asym transform
 
     """
-    from fmripost_tedana.utils.collect import canonical_reference, reference_key, template_key
-    from fmripost_tedana.utils.planning import SpacePlan, space_kind
+    from fmripost.utils.collect import canonical_reference, reference_key, template_key
+    from fmripost.utils.planning import SpacePlan, space_kind
 
     requested = {}
     for space, spec in spaces:
@@ -216,9 +216,9 @@ def init_space_outputs_wf(
             :graph2use: orig
             :simple_form: yes
 
-            from fmripost_tedana.utils.collect import RunInputs
+            from fmripost.utils.collect import RunInputs
             from fmripost_tedana.utils.docs import mock_config
-            from fmripost_tedana.utils.planning import SpacePlan
+            from fmripost.utils.planning import SpacePlan
             from fmripost_tedana.workflows.outputs import init_space_outputs_wf
 
             with mock_config():
@@ -242,9 +242,9 @@ def init_space_outputs_wf(
 
     Parameters
     ----------
-    plan : :class:`~fmripost_tedana.utils.planning.SpacePlan`
+    plan : :class:`~fmripost.utils.planning.SpacePlan`
         The plan of the space (see :func:`plan_outputs`).
-    run_inputs : :class:`~fmripost_tedana.utils.collect.RunInputs`
+    run_inputs : :class:`~fmripost.utils.collect.RunInputs`
         The run's collected derivatives.
     skip_vols : :obj:`int`
         Number of non-steady-state volumes, which tedana removed. They are removed from
@@ -264,10 +264,10 @@ def init_space_outputs_wf(
         tedana's ICA mixing matrix, and the metrics and classification of its components.
 
     """
+    from fmripost.interfaces.nipost import NiPostResampleImage
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
 
     from fmripost_tedana.interfaces.bids import DerivativesDataSink
-    from fmripost_tedana.interfaces.nipost import NiPostResampleImage
     from fmripost_tedana.interfaces.tedana import TedanaDenoise
     from fmripost_tedana.workflows.runs import space_slug
     from fmripost_tedana.workflows.tedana import (
@@ -326,7 +326,7 @@ def init_space_outputs_wf(
         ds_mask.inputs.in_file = plan.mask
         workflow.add_nodes([ds_mask])
     else:
-        from fmripost_tedana.workflows.resampling import get_target_grid
+        from fmripost.workflows.resampling import get_target_grid
 
         target = get_target_grid(plan, run_inputs)
         target_ref = target.fixed_image
