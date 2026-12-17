@@ -23,9 +23,9 @@
 """Tests for the selection of BOLD runs and of their derivatives."""
 
 import pytest
+from fmripost.utils.collect import run_entities
 
 from fmripost_tedana import config
-from fmripost_tedana.utils.collect import run_entities
 from fmripost_tedana.workflows.base import bold_filters
 
 
