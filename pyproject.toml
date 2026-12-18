@@ -136,6 +136,8 @@ python = "3.14.*"
 # ANTs (antsApplyTransforms for the carpet plot). AFNI (3dTshift) is not on
 # conda-forge; the Docker image downloads it.
 ants = ">=2.6"
+# Connectome Workbench (wb_command), for surface (GIFTI) and CIFTI outputs
+connectome-workbench-cli = ">=2.0"
 # nipype workflow graphs; npm tools in the container (svgo);
 # git-annex for TemplateFlow users with DataLad superdatasets
 git-annex = { version = "*", build = "alldep*" }
