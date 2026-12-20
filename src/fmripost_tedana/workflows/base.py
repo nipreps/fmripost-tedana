@@ -290,11 +290,7 @@ def init_single_run_wf(bold_file):
     from fmripost_tedana.utils.bids import fmriprep_combination_warnings, get_echo_times
     from fmripost_tedana.utils.processing import PROCESSING_SPACE, REQUIRED_REFERENCES
     from fmripost_tedana.workflows.echoes import init_raw_echoes_wf, select_echoes
-    from fmripost_tedana.workflows.outputs import (
-        init_cifti_outputs_wf,
-        init_space_outputs_wf,
-        plan_outputs,
-    )
+    from fmripost_tedana.workflows.outputs import plan_outputs
     from fmripost_tedana.workflows.runs import (
         absorb_desc,
         fmriprep_dirs,
@@ -304,7 +300,8 @@ def init_single_run_wf(bold_file):
     )
     from fmripost_tedana.workflows.tedana import denoising_methods, init_tedana_wf
 
-    output_spaces = get_output_spaces(config.workflow.spaces)
+    output_spaces = get_output_spaces(config.workflow.spaces, allow_surfaces=True)
+    cifti_density = config.workflow.cifti_output or None
     has_raw_bold = bool(config.execution.derivatives)
     force_resample = 'resample' in (config.workflow.force or ())
 
@@ -323,7 +320,7 @@ def init_single_run_wf(bold_file):
         processing_space=PROCESSING_SPACE,
         required_references=REQUIRED_REFERENCES,
         references=output_spaces,
-        cifti_density=config.workflow.cifti_output or None,
+        cifti_density=cifti_density,
         filters=config.execution.bids_filters,
     )
     log_run_inputs(run_inputs)
@@ -333,15 +330,12 @@ def init_single_run_wf(bold_file):
             f"fMRIPrep's brain mask in the BOLD reference of {run_name} was not found."
         )
 
-    plans = plan_outputs(run_inputs, output_spaces, force_resample=force_resample)
-
-    cifti_density = config.workflow.cifti_output
-    if cifti_density and not run_inputs.cifti:
-        raise ValueError(
-            f'fMRIPrep wrote no CIFTI dense time series at {cifti_density} grayordinates for '
-            f'{run_name}. fMRIPost-tedana cannot generate CIFTI outputs: run fMRIPrep with '
-            f'--cifti-output {cifti_density}, or drop --cifti-output.'
-        )
+    output_plan = plan_outputs(
+        run_inputs,
+        output_spaces,
+        cifti_density=cifti_density,
+        force_resample=force_resample,
+    )
 
     if config.workflow.dummy_scans is not None:
         skip_vols = config.workflow.dummy_scans
@@ -380,7 +374,7 @@ def init_single_run_wf(bold_file):
         echo_times=echo_times,
         skip_vols=skip_vols,
         mem_gb=_tedana_mem_gb(echo_files),
-        native_outputs=any(plan.kind == 'func' for plan in plans),
+        native_outputs=output_plan.native,
         **tedana_inputs,
     )
     tedana_wf.inputs.inputnode.bold_mask = run_inputs.bold_mask
@@ -423,10 +417,10 @@ def init_single_run_wf(bold_file):
         echo_file=echo_files[0],
     )
 
-    # fMRIPrep's series in an output space (or its CIFTI dense time series) is denoised
-    # with tedana's ICA components: they should come from data combined as fMRIPrep did
-    collected = [plan for plan in plans if plan.action == 'collect']
-    if denoising_methods() and (collected or cifti_density):
+    # fMRIPrep's series in an output space (a volume, a surface or its CIFTI dense time
+    # series) is denoised with tedana's ICA components: they should come from data
+    # combined as fMRIPrep did
+    if denoising_methods() and output_plan.collected:
         # With fMRIPrep's T2* map, the echoes are weighted with the same T2* as in fMRIPrep
         # (only tedana's adaptive mask, within the undilated brain mask, may differ)
         fittype = config.workflow.fittype
@@ -444,43 +438,111 @@ def init_single_run_wf(bold_file):
 
     tedana_wf.inputs.inputnode.warnings = [f'{warning}.' for warning in run_warnings]
 
-    for plan in plans:
-        if plan.kind == 'func':
-            continue
+    _connect_space_outputs(
+        workflow,
+        tedana_wf,
+        output_plan=output_plan,
+        run_inputs=run_inputs,
+        skip_vols=skip_vols,
+        has_s0=has_s0,
+        repetition_time=_bold_metadata(echo_files[0])['RepetitionTime'],
+        mem_gb=mem_gb['resampled'],
+    )
 
+    # After tedana's description, which is in the description of its workflow
+    workflow.__postdesc__ = _outputs_desc(output_plan, has_s0=has_s0)
+    return clean_datasinks(workflow, source_file=name_source)
+
+
+def _connect_space_outputs(
+    workflow,
+    tedana_wf,
+    *,
+    output_plan,
+    run_inputs,
+    skip_vols,
+    has_s0,
+    repetition_time,
+    mem_gb,
+):
+    """Write tedana's outputs in every output space other than the BOLD reference.
+
+    tedana's series is generated in the spaces fMRIPrep wrote none in, and its T2* and
+    S0 maps in every output space (see :mod:`~fmripost_tedana.workflows.outputs`).
+    """
+    from fmripost.workflows.maps import init_map_to_spaces_wf
+
+    from fmripost_tedana.workflows.outputs import (
+        RESAMPLED_IMAGES,
+        init_series_to_spaces_wf,
+        init_space_outputs_wf,
+        map_plan,
+    )
+    from fmripost_tedana.workflows.runs import space_slug
+
+    if not output_plan.outputs:
+        return
+
+    series_wf = None
+    if output_plan.generated:
+        series_wf = init_series_to_spaces_wf(
+            output_plan=output_plan,
+            run_inputs=run_inputs,
+            repetition_time=repetition_time,
+            omp_nthreads=config.nipype.omp_nthreads,
+            mem_gb=mem_gb,
+        )
+        workflow.connect([(tedana_wf, series_wf, [('outputnode.optcom', 'inputnode.optcom')])])
+
+    images = ('t2star', 's0') if has_s0 else ('t2star',)
+    map_wfs = {}
+    for image in images:
+        order, dtype = RESAMPLED_IMAGES[image]
+        map_wfs[image] = init_map_to_spaces_wf(
+            run_plan=map_plan(output_plan),
+            run_inputs=run_inputs,
+            order=order,
+            output_dtype=dtype,
+            data=f"tedana's {'T2*' if image == 't2star' else 'S0'} map",
+            omp_nthreads=config.nipype.omp_nthreads,
+            name=f'{image}_to_spaces_wf',
+        )
+        # The methods text is in fMRIPost-tedana's own description of its outputs
+        map_wfs[image].__desc__ = None
+        workflow.connect([
+            (tedana_wf, map_wfs[image], [(f'outputnode.{image}', 'inputnode.in_file')]),
+        ])  # fmt:skip
+
+    for plan in output_plan.outputs:
+        slug = space_slug(plan)
         space_wf = init_space_outputs_wf(
             plan=plan,
             run_inputs=run_inputs,
             skip_vols=skip_vols,
-            mem_gb=mem_gb['resampled'],
+            mem_gb=mem_gb,
             has_s0=has_s0,
         )
-        outputs = ('optcom', 't2star', 's0', 'ica_mixing', 'metrics')
         workflow.connect([
             (tedana_wf, space_wf, [
-                (f'outputnode.{output}', f'inputnode.{output}')
-                for output in outputs
-                if has_s0 or output != 's0'
-            ]),
-        ])  # fmt:skip
-
-    if cifti_density:
-        cifti_wf = init_cifti_outputs_wf(
-            cifti_file=run_inputs.cifti,
-            density=cifti_density,
-            skip_vols=skip_vols,
-            mem_gb=mem_gb['resampled'],
-        )
-        workflow.connect([
-            (tedana_wf, cifti_wf, [
                 ('outputnode.ica_mixing', 'inputnode.ica_mixing'),
                 ('outputnode.metrics', 'inputnode.metrics'),
             ]),
         ])  # fmt:skip
+        for image in images:
+            fields = [(f'outputnode.{slug}', f'inputnode.{image}')]
+            if plan.kind == 'cifti':
+                fields.append((f'outputnode.{slug}_metadata', f'inputnode.{image}_metadata'))
 
-    # After tedana's description, which is in the description of its workflow
-    workflow.__postdesc__ = _outputs_desc(plans, cifti_density, has_s0=has_s0)
-    return clean_datasinks(workflow, source_file=name_source)
+            workflow.connect([(map_wfs[image], space_wf, fields)])
+
+        if plan.action == 'generate':
+            fields = [(f'outputnode.{slug}', 'inputnode.bold')]
+            if plan.kind == 'cifti':
+                fields.append((f'outputnode.{slug}_metadata', 'inputnode.metadata'))
+            elif plan.kind != 'surface':
+                fields.append((f'outputnode.{slug}_mask', 'inputnode.bold_mask'))
+
+            workflow.connect([(series_wf, space_wf, fields)])
 
 
 def _generation_warnings(generation, *, fmap_id=None) -> list[str]:
@@ -527,62 +589,99 @@ def _generation_warnings(generation, *, fmap_id=None) -> list[str]:
     return warnings
 
 
-def _outputs_desc(plans, cifti_density=None, has_s0=True) -> str:
+def _outputs_desc(output_plan, has_s0=True) -> str:
     """Describe how tedana's outputs were written in the output spaces, for the boilerplate.
 
     Without an S0 map (tedana was given a T2* map), only the T2* map is resampled.
 
     Examples
     --------
-    >>> from fmripost.utils.planning import SpacePlan
-    >>> plans = [
-    ...     SpacePlan(space='func', spec={}, action='generate', kind='func'),
-    ...     SpacePlan(space='T1w', spec={}, action='collect', kind='anat'),
-    ... ]
-    >>> print(_outputs_desc(plans))  # doctest: +ELLIPSIS
+    >>> from fmripost.utils.planning import RunPlan, SpacePlan
+    >>> from fmripost_tedana.workflows.outputs import OutputPlan
+    >>> run_plan = RunPlan(
+    ...     spaces=(
+    ...         SpacePlan(space='func', spec={}, action='generate', kind='func'),
+    ...         SpacePlan(space='T1w', spec={}, action='generate', kind='anat'),
+    ...         SpacePlan(space='fsLR', spec={'den': '91k'}, action='generate', kind='cifti'),
+    ...     ),
+    ...     processing_key='func',
+    ... )
+    >>> collected = {'T1w': SpacePlan(space='T1w', spec={}, action='collect', kind='anat')}
+    >>> output_plan = OutputPlan(run_plan=run_plan, collected=collected)
+    >>> print(_outputs_desc(output_plan))  # doctest: +ELLIPSIS
     In T1w, *fMRIPrep*'s preprocessed BOLD series was collected...
-    >>> 'S0' in _outputs_desc(plans, has_s0=False)
+    In fsLR (den-91k), *tedana*'s optimally combined BOLD series was sampled...
+    >>> 'S0' in _outputs_desc(output_plan, has_s0=False)
     False
     """
     from fmripost.workflows.resampling import _nipost_version
 
+    from fmripost_tedana.workflows.outputs import series_kind
     from fmripost_tedana.workflows.tedana import denoising_methods
 
-    denoised = bool(denoising_methods())
-    collected = [plan.key for plan in plans if plan.action == 'collect']
-    generated = [plan.key for plan in plans if plan.action == 'generate' and plan.kind != 'func']
+    plans = output_plan.outputs
+    if not plans:
+        return ''
+
+    denoised = ', and denoised with the same methods' if denoising_methods() else ''
     transforms = (
         "with *fMRIPrep*'s coregistration (and, for templates, spatial normalization) "
         f'transforms, in a single step with *nipost* {_nipost_version()}'
     )
-    resampled_denoised = ', and the resampled series was denoised with the same methods'
-    maps = 'T2* and S0 maps' if has_s0 else 'T2* map'
-    verb = 'were' if has_s0 else 'was'
+    collected = [_space_name(plan) for plan in plans if plan.action == 'collect']
+    volumes = [
+        _space_name(plan) for plan in output_plan.generated if series_kind(plan) == 'volume'
+    ]
+    sampled = [
+        _space_name(plan) for plan in output_plan.generated if series_kind(plan) != 'volume'
+    ]
     desc = ''
     if collected:
         desc += (
-            f"In {_join(collected)}, *fMRIPrep*'s preprocessed BOLD series was collected"
-            f"{', and denoised with the same methods' if denoised else ''}, and *tedana*'s "
-            f'{maps} {verb} resampled to its grid {transforms}, with linear '
-            'interpolation.\n'
+            f"In {_join(collected)}, *fMRIPrep*'s preprocessed BOLD series was "
+            f'collected{denoised}.\n'
         )
 
-    if generated:
+    if volumes:
         desc += (
-            f"In {_join(generated)}, *tedana*'s optimally combined BOLD series (with cubic "
-            f'B-spline interpolation), and its {maps} (with linear interpolation), '
-            f'were resampled from the BOLD reference {transforms}'
-            f'{resampled_denoised if denoised else ""}'
-            '.\n'
+            f"In {_join(volumes)}, *tedana*'s optimally combined BOLD series was resampled "
+            f'from the BOLD reference with cubic B-spline interpolation, {transforms}'
+            f'{denoised}.\n'
         )
 
-    if cifti_density and denoised:
+    if sampled:
         desc += (
-            f"*fMRIPrep*'s CIFTI dense time series ({cifti_density} grayordinates) was "
-            'denoised with the same methods, at every grayordinate.\n'
+            f"In {_join(sampled)}, *tedana*'s optimally combined BOLD series was sampled "
+            'from the series resampled to the anatomical reference (and, for CIFTI, to '
+            f'MNI152NLin6Asym), as *fMRIPrep* samples its own{denoised}.\n'
         )
 
+    maps = 'T2* and S0 maps were' if has_s0 else 'T2* map was'
+    surfaces = any(series_kind(plan) != 'volume' for plan in plans)
+    desc += (
+        f"*tedana*'s {maps} resampled from the BOLD reference to each output space "
+        f'{transforms}, with linear interpolation'
+        f'{", and sampled onto the surfaces in the same way" if surfaces else ""}.\n'
+    )
     return desc
+
+
+def _space_name(plan) -> str:
+    """Name an output space for the boilerplate, with its surface or CIFTI density.
+
+    Examples
+    --------
+    >>> from fmripost.utils.planning import SpacePlan
+    >>> _space_name(SpacePlan(space='fsLR', spec={'den': '32k'}, action='collect', kind='surface'))
+    'fsLR (den-32k)'
+    >>> _space_name(SpacePlan(space='T1w', spec={}, action='collect', kind='anat'))
+    'T1w'
+
+    """
+    if plan.kind in ('surface', 'cifti') and plan.spec.get('den'):
+        return f'{plan.space} (den-{plan.spec["den"]})'
+
+    return plan.key
 
 
 def init_carpetplots(

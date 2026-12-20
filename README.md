@@ -19,7 +19,8 @@ and classifies each component as signal or noise with tedana's decision tree.
 It writes the optimally combined series, the T2\* and S0 maps, the component maps,
 mixing matrix and classifications, and an HTML report.
 With `--denoising-method`, it also writes the denoised BOLD series,
-in each space requested with `--output-spaces`.
+in each space requested with `--output-spaces` (volumes or surfaces),
+and as CIFTI files with `--cifti-output`.
 
 ## Inputs
 

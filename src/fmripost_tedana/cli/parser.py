@@ -399,12 +399,15 @@ def _build_parser(**kwargs):
             'TemplateFlow template; without ``res``, the template is sampled at the '
             'resolution of the BOLD series. The nonstandard spaces ``T1w``/``anat`` (the '
             'anatomical reference) and ``func``/``run``/``boldref`` (the BOLD reference) '
-            'are also supported. tedana runs in the BOLD reference (``func``), where its '
+            'are also supported, and so are surface spaces (``fsnative``, ``fsaverage`` '
+            'with a ``den``, or ``fsLR`` with a ``den``), whose outputs are GIFTI files of '
+            'both hemispheres. tedana runs in the BOLD reference (``func``), where its '
             "outputs are written by default. In every other space, fMRIPrep's "
             'preprocessed (optimally combined) BOLD series in that space is denoised with '
-            "tedana's ICA components, as in fMRIPost-AROMA, and tedana's T2* and S0 maps are "
-            'resampled to its grid; where fMRIPrep wrote no series (or with --force '
-            "resample), tedana's own outputs are resampled to that space instead. "
+            "tedana's ICA components, as in fMRIPost-AROMA; where fMRIPrep wrote no series "
+            "(or with --force resample), tedana's own series is resampled (or sampled onto "
+            "the surface) from the BOLD reference instead. tedana's T2* and S0 maps are "
+            'resampled from the BOLD reference to every space. '
             'An empty --output-spaces writes outputs in no space. '
             'For details, see https://fmriprep.readthedocs.io/en/'
             f'{currentv.base_version if is_release else "latest"}/spaces.html'
@@ -418,10 +421,13 @@ def _build_parser(**kwargs):
         choices=('91k', '170k'),
         type=str,
         help=(
-            "Also denoise fMRIPrep's CIFTI dense time series (``space-fsLR``) at this "
-            "number of grayordinates (default: 91k) with tedana's ICA components, with each "
-            'method of --denoising-method. They cannot be generated: '
-            'fMRIPrep must have been run with the same ``--cifti-output``.'
+            "Also write tedana's outputs as CIFTI files (``space-fsLR``) at this number of "
+            "grayordinates (default: 91k): fMRIPrep's CIFTI dense time series is denoised "
+            "with tedana's ICA components, with each method of --denoising-method, or, "
+            "where fMRIPrep wrote none (or with --force resample), tedana's series is "
+            "sampled from the BOLD reference as fMRIPrep samples its own. tedana's T2* and "
+            'S0 maps are written as CIFTI dense scalar files. '
+            "fMRIPrep's surfaces and their registration to fsLR must be in its derivatives."
         ),
     )
     g_conf.add_argument(

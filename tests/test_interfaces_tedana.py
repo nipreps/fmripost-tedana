@@ -415,6 +415,76 @@ def test_tedana_denoise_cifti(tmp_path):
         TedanaDenoise(bold_file=str(tmp_path / 'bold.nii.gz'), **inputs).run(cwd=tmp_path)
 
 
+def test_tedana_denoise_gifti(tmp_path):
+    """The GIFTI series of a hemisphere is denoised at every vertex, as a NIfTI series."""
+    import nibabel as nb
+    import numpy as np
+    import pandas as pd
+
+    from fmripost_tedana.interfaces.tedana import TedanaDenoise
+
+    rng = np.random.default_rng(0)
+    n_vols, skip_vols, n_vertices = 30, 2, 8
+    mixing = rng.standard_normal((n_vols, 3))
+    columns = ['ICA_00', 'ICA_01', 'ICA_02']
+    pd.DataFrame(mixing, columns=columns).to_csv(tmp_path / 'mixing.tsv', sep='\t', index=False)
+    pd.DataFrame(
+        {'Component': columns, 'classification': ['rejected', 'accepted', 'rejected']},
+    ).to_csv(tmp_path / 'metrics.tsv', sep='\t', index=False)
+
+    # One data array per volume, each with its own metadata
+    data = (rng.standard_normal((n_vols + skip_vols, n_vertices)) + 100).astype(np.float32)
+    darrays = [
+        nb.gifti.GiftiDataArray(
+            row,
+            intent='NIFTI_INTENT_TIME_SERIES',
+            datatype='NIFTI_TYPE_FLOAT32',
+            meta=nb.gifti.GiftiMetaData({'volume': str(volume)}),
+        )
+        for volume, row in enumerate(data)
+    ]
+    meta = nb.gifti.GiftiMetaData({'AnatomicalStructurePrimary': 'CortexLeft'})
+    nb.GiftiImage(meta=meta, darrays=darrays).to_filename(tmp_path / 'bold.func.gii')
+
+    mask = np.ones((2, 2, 2), np.uint8)
+    nb.Nifti1Image(data.T.reshape(2, 2, 2, -1), np.eye(4)).to_filename(tmp_path / 'bold.nii.gz')
+    nb.Nifti1Image(mask, np.eye(4)).to_filename(tmp_path / 'mask.nii.gz')
+
+    inputs = {
+        'method': 'orthaggr',
+        'mixing': str(tmp_path / 'mixing.tsv'),
+        'metrics': str(tmp_path / 'metrics.tsv'),
+        'skip_vols': skip_vols,
+    }
+    out_file = (
+        TedanaDenoise(bold_file=str(tmp_path / 'bold.func.gii'), **inputs)
+        .run(cwd=tmp_path)
+        .outputs.denoised_file
+    )
+    assert out_file.endswith('orthaggrDenoised_bold.func.gii')
+    denoised = nb.load(out_file)
+    assert len(denoised.darrays) == n_vols
+    assert denoised.meta['AnatomicalStructurePrimary'] == 'CortexLeft'
+    # The data arrays keep the metadata of the volumes they come from
+    assert denoised.darrays[0].meta['volume'] == str(skip_vols)
+
+    (tmp_path / 'nifti').mkdir()
+    nifti = nb.load(
+        TedanaDenoise(
+            bold_file=str(tmp_path / 'bold.nii.gz'),
+            mask_file=str(tmp_path / 'mask.nii.gz'),
+            **inputs,
+        )
+        .run(cwd=tmp_path / 'nifti')
+        .outputs.denoised_file
+    )
+    assert np.allclose(
+        np.vstack([darray.data for darray in denoised.darrays]),
+        nifti.get_fdata().reshape(n_vertices, -1).T,
+        atol=1e-4,
+    )
+
+
 def test_tedana_denoise_volume_mismatch(tmp_path):
     import nibabel as nb
     import numpy as np

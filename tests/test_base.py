@@ -479,41 +479,53 @@ def test_init_single_run_wf_output_spaces(templates, monkeypatch):
         assert run_wf.get_node('tedana_wf.denoise_nonaggr') is not None
         assert run_wf.get_node('tedana_wf.ds_metrics') is not None
 
-        # fMRIPrep's series in the T1w and MNI152NLin6Asym spaces are denoised
+        # fMRIPrep's series in the T1w and MNI152NLin6Asym spaces are denoised, and
+        # tedana's T2* map is resampled to the grid of each, from the BOLD reference
         for slug, space, res, n_xfms in (
             ('T1w', 'space-T1w', None, 1),
             ('MNI152NLin6Asym_res_2', 'space-MNI152NLin6Asym_res-2', '2', 2),
         ):
             space_wf = run_wf.get_node(f'outputs_{slug}_wf')
-            denoise = space_wf.get_node('denoise_nonaggr')
-            assert os.path.basename(denoise.inputs.bold_file) == (
+            inputs = space_wf.get_node('inputnode').inputs
+            assert os.path.basename(inputs.bold) == (
                 f'sub-01_task-rest_{space}_desc-preproc_bold.nii.gz'
             )
-            assert os.path.basename(denoise.inputs.mask_file) == (
+            assert os.path.basename(inputs.bold_mask) == (
                 f'sub-01_task-rest_{space}_desc-brain_mask.nii.gz'
             )
-            assert denoise.inputs.skip_vols == 0
+            assert space_wf.get_node('denoise_nonaggr').inputs.skip_vols == 0
             ds_denoised = space_wf.get_node('ds_nonaggrDenoised')
             assert ds_denoised.inputs.space == space.split('_')[0].removeprefix('space-')
             assert (ds_denoised.inputs.res if res else None) == res
-            resample = space_wf.get_node('resample_t2star')
-            assert resample.inputs.order == 1
-            assert resample.inputs.target_ref == denoise.inputs.mask_file
-            assert len(resample.inputs.transforms) == n_xfms
-            assert space_wf.get_node('ds_bold_mask').inputs.in_file == [denoise.inputs.mask_file]
+            assert space_wf.get_node('ds_bold_mask') is not None
             assert space_wf.get_node('ds_optcom') is None
+            resample = run_wf.get_node(f't2star_to_spaces_wf.resample_{slug}_wf.resample')
+            assert resample.inputs.order == 1
+            assert len(resample.inputs.transforms) == n_xfms
+            assert (f'outputnode.{slug}', 'inputnode.t2star') in _edges(
+                run_wf,
+                't2star_to_spaces_wf',
+                f'outputs_{slug}_wf',
+            )
 
-        # MNI152NLin2009cAsym is not in fMRIPrep's derivatives, so tedana's outputs
-        # are resampled to it, with the coregistration and normalization transforms
-        space_wf = run_wf.get_node('outputs_MNI152NLin2009cAsym_res_2_wf')
-        resample = space_wf.get_node('resample_optcom')
-        assert resample.inputs.order == 3
-        assert resample.inputs.target_ref == str(templates['t1w'])
-        assert [os.path.basename(xfm) for xfm in resample.inputs.transforms] == [
+        # MNI152NLin2009cAsym is not in fMRIPrep's derivatives, so tedana's series
+        # is resampled to it, with the coregistration and normalization transforms
+        series_wf = run_wf.get_node('optcom_to_spaces_wf')
+        resample = series_wf.get_node('resample_optcom_wf.resample_MNI152NLin2009cAsym_res_2_wf')
+        nipost = resample.get_node('resample')
+        assert nipost.inputs.order == 3
+        assert [os.path.basename(xfm) for xfm in nipost.inputs.transforms] == [
             'sub-01_task-rest_from-boldref_to-T1w_mode-image_desc-coreg_xfm.txt',
             'sub-01_from-T1w_to-MNI152NLin2009cAsym_mode-image_xfm.h5',
         ]
-        assert ('out_file', 'bold_file') in _edges(space_wf, 'resample_optcom', 'denoise_nonaggr')
+        # Only the generated space is resampled
+        assert series_wf.get_node('resample_optcom_wf.resample_T1w_wf') is None
+        assert series_wf.get_node('resample_mask_wf.resample_MNI152NLin2009cAsym_res_2_wf')
+        space_wf = run_wf.get_node('outputs_MNI152NLin2009cAsym_res_2_wf')
+        assert _edges(run_wf, 'optcom_to_spaces_wf', 'outputs_MNI152NLin2009cAsym_res_2_wf') == [
+            ('outputnode.MNI152NLin2009cAsym_res_2', 'inputnode.bold'),
+            ('outputnode.MNI152NLin2009cAsym_res_2_mask', 'inputnode.bold_mask'),
+        ]
         assert space_wf.get_node('ds_optcom') is not None
         assert space_wf.get_node('ds_bold_mask').inputs.space == 'MNI152NLin2009cAsym'
 
@@ -537,7 +549,7 @@ def test_init_single_run_wf_error_on_warnings(monkeypatch):
         # Without denoised series, fMRIPrep's series are not denoised: nothing to check
         monkeypatch.setattr(config.workflow, 'denoise_method', None)
         run_wf = init_single_run_wf(collect_bold_files('01')[0])
-        assert run_wf.get_node('outputs_T1w_wf.resample_s0') is not None
+        assert run_wf.get_node('outputs_T1w_wf.ds_s0') is not None
 
 
 def test_init_single_run_wf_force_resample(tmp_path, templates, monkeypatch):
@@ -554,7 +566,7 @@ def test_init_single_run_wf_force_resample(tmp_path, templates, monkeypatch):
         assert 'as requested with `--force resample`' in run_wf.__desc__
         anat_wf = run_wf.get_node('outputs_T1w_wf')
         # The anatomical grid at the resolution of the BOLD reference, as fMRIPrep
-        gen_ref = anat_wf.get_node('gen_ref')
+        gen_ref = run_wf.get_node('optcom_to_spaces_wf.resample_optcom_wf.resample_T1w_wf.gen_ref')
         assert os.path.basename(gen_ref.inputs.fixed_image) == 'sub-01_desc-preproc_T1w.nii.gz'
         assert gen_ref.inputs.keep_native
         for output in ('optcom', 'aggrDenoised', 'orthaggrDenoised', 't2star', 's0', 'bold_mask'):
@@ -589,29 +601,191 @@ def test_init_single_run_wf_missing_transform():
     with mock_config():
         _set_output_spaces('func MNI152NLin2009cSym:res-2')
         bold_file = collect_bold_files('01')[0]
-        with pytest.raises(ValueError, match='anatomical-to-MNI152NLin2009cSym transform'):
+        with pytest.raises(ValueError, match='transform chain from T1w to MNI152NLin2009cSym'):
             init_single_run_wf(bold_file)
 
 
-def test_init_single_run_wf_cifti(monkeypatch):
-    """fMRIPrep's CIFTI dense time series is denoised; it cannot be generated."""
+def test_init_single_run_wf_cifti_needs_surfaces(monkeypatch):
+    """CIFTI outputs need fMRIPrep's surfaces, to sample tedana's maps (and series)."""
+    with mock_config():
+        monkeypatch.setattr(config.workflow, 'cifti_output', '91k')
+        with pytest.raises(ValueError, match='Cannot generate these output spaces'):
+            init_single_run_wf(collect_bold_files('01')[0])
+
+
+@pytest.fixture
+def surface_plans(templates, monkeypatch):
+    """Plan fsnative and CIFTI (fsLR, 91k) output spaces, with fake surface workflows.
+
+    The mock run has no surfaces, so ``plan_run`` adds the generated surface plans to
+    its plan: fsnative (if requested), an internal fsLR den-32k surface, and the CIFTI
+    file made from it and an internal MNI152NLin6Asym volume. The surface and CIFTI
+    workflows are stand-ins that record their arguments.
+    """
+    import dataclasses
+
+    from fmripost.utils import planning
+    from fmripost.utils.planning import RunPlan, SpacePlan
+    from fmripost.workflows import surfaces
+    from nipype.interfaces import utility as niu
+    from nipype.pipeline import engine as pe
+    from niworkflows.engine.workflows import LiterateWorkflow as Workflow
+
+    calls = {'surface': [], 'cifti': []}
+    plan_run = planning.plan_run
+    mni6 = ('MNI152NLin6Asym', {'res': '2'})
+
+    def _plan_run(run_inputs, spaces, *, cifti_density=None, **kwargs):
+        # The real planner sees the volumes only
+        volumes = [(space, spec) for space, spec in spaces if space != 'fsnative']
+        run_plan = plan_run(run_inputs, [*volumes, mni6], **kwargs)
+        plans = list(run_plan.spaces)
+        [anat] = [plan for plan in plans if plan.kind == 'anat'] or [None]
+        if anat is None:
+            anat = plan_run(run_inputs, [('T1w', {})], **kwargs).outputs[0]
+            plans.append(dataclasses.replace(anat, internal=True))
+
+        [std] = [plan for plan in plans if plan.key == 'MNI152NLin6Asym:res-2']
+        plans = [
+            dataclasses.replace(std, internal=True, target_image=str(templates['t1w']))
+            if plan is std and mni6 not in spaces
+            else plan
+            for plan in plans
+        ]
+        if ('fsnative', {}) in spaces:
+            plans.append(
+                SpacePlan('fsnative', {}, 'generate', 'surface', depends_on=(anat.key,)),
+            )
+
+        if cifti_density:
+            fslr = SpacePlan(
+                'fsLR',
+                {'den': '32k'},
+                'generate',
+                'surface',
+                internal=True,
+                depends_on=(anat.key,),
+            )
+            cifti = SpacePlan(
+                'fsLR',
+                {'den': cifti_density},
+                'generate',
+                'cifti',
+                depends_on=(fslr.key, std.key),
+                template_files={
+                    'dparc': {'L': 'L.dlabel.nii', 'R': 'R.dlabel.nii'},
+                    'dseg': 'dseg.nii.gz',
+                },
+            )
+            plans += [fslr, cifti]
+
+        return RunPlan(spaces=tuple(plans), processing_key=run_plan.processing_key)
+
+    def _fake_wf(kind, fields):
+        def _init(**kwargs):
+            calls[kind].append(kwargs)
+            workflow = Workflow(name=kwargs.get('name') or f'fake_{kind}_{len(calls[kind])}_wf')
+            workflow.__desc__ = f'Fake {kind} sampling. '
+            inputnode = pe.Node(
+                niu.IdentityInterface(fields=['bold_anat', 'bold_std']),
+                name='inputnode',
+            )
+            outputnode = pe.Node(niu.IdentityInterface(fields=fields), name='outputnode')
+            workflow.connect([(inputnode, outputnode, [('bold_anat', fields[0])])])
+            return workflow
+
+        return _init
+
+    monkeypatch.setattr(planning, 'plan_run', _plan_run)
+    monkeypatch.setattr(surfaces, 'init_bold_surface_wf', _fake_wf('surface', ['bold_gifti']))
+    monkeypatch.setattr(
+        surfaces,
+        'init_bold_cifti_wf',
+        _fake_wf('cifti', ['bold_cifti', 'cifti_metadata']),
+    )
+    return calls
+
+
+def test_init_single_run_wf_surfaces(surface_plans, monkeypatch):
+    """tedana's series is sampled onto surfaces and CIFTI grayordinates, and denoised there."""
+    with mock_config():
+        _set_output_spaces('T1w fsnative')
+        monkeypatch.setattr(config.workflow, 'cifti_output', '91k')
+        monkeypatch.setattr(config.workflow, 'denoise_method', ['nonaggr'])
+        # tedana's series is sampled once, and each of its two maps once
+        run_wf = init_single_run_wf(collect_bold_files('01')[0])
+
+    assert len(surface_plans['surface']) == 3
+    assert len(surface_plans['cifti']) == 3
+    series_wf = run_wf.get_node('optcom_to_spaces_wf')
+    # The volumes the surfaces and the CIFTI file are sampled from
+    for slug in ('T1w', 'MNI152NLin6Asym_res_2'):
+        assert series_wf.get_node(f'resample_optcom_wf.resample_{slug}_wf') is not None
+
+    # Only the requested volume gets a brain mask
+    assert series_wf.get_node('resample_mask_wf.resample_MNI152NLin6Asym_res_2_wf') is None
+    assert run_wf.get_node('outputs_MNI152NLin6Asym_res_2_wf') is None
+    assert run_wf.get_node('outputs_fsLR_den_32k_wf') is None
+
+    surface_wf = run_wf.get_node('outputs_fsnative_wf')
+    assert _edges(run_wf, 'optcom_to_spaces_wf', 'outputs_fsnative_wf') == [
+        ('outputnode.fsnative', 'inputnode.bold'),
+    ]
+    for output in ('optcom', 'nonaggrDenoised', 't2star', 's0'):
+        sink = surface_wf.get_node(f'ds_{output}')
+        assert sink.inputs.hemi == ['L', 'R']
+        assert sink.inputs.space == 'fsnative'
+
+    assert surface_wf.get_node('ds_bold_mask') is None
+    assert surface_wf.get_node('denoise_nonaggr').iterfield == ['bold_file']
+
+    cifti_wf = run_wf.get_node('outputs_fsLR_den_91k_wf')
+    assert _edges(run_wf, 'optcom_to_spaces_wf', 'outputs_fsLR_den_91k_wf') == [
+        ('outputnode.fsLR_den_91k', 'inputnode.bold'),
+        ('outputnode.fsLR_den_91k_metadata', 'inputnode.metadata'),
+    ]
+    assert ('outputnode.fsLR_den_91k_metadata', 'inputnode.t2star_metadata') in _edges(
+        run_wf,
+        't2star_to_spaces_wf',
+        'outputs_fsLR_den_91k_wf',
+    )
+    ds_optcom = cifti_wf.get_node('ds_optcom')
+    assert ds_optcom.inputs.space == 'fsLR'
+    assert ds_optcom.inputs.density == '91k'
+    for output in ('optcom', 'nonaggrDenoised', 't2star', 's0'):
+        assert cifti_wf.get_node(f'metadata_{output}') is not None
+
+    assert surface_plans['cifti'][0]['repetition_time'] == 2.0
+    assert 'In fsnative and fsLR (den-91k), *tedana*' in run_wf.__postdesc__
+    assert 'sampled onto the surfaces' in run_wf.__postdesc__
+
+
+def test_init_single_run_wf_collected_cifti(surface_plans, monkeypatch):
+    """fMRIPrep's CIFTI dense time series is denoised, with its non-steady-state volumes cut."""
     from nipost.bids._layout import get_layout
 
     with mock_config():
+        _set_output_spaces('func')
         monkeypatch.setattr(config.workflow, 'cifti_output', '91k')
-        with pytest.raises(ValueError, match='no CIFTI dense time series'):
-            init_single_run_wf(collect_bold_files('01')[0])
-
+        monkeypatch.setattr(config.workflow, 'denoise_method', ['nonaggr'])
+        monkeypatch.setattr(config.workflow, 'dummy_scans', 2)
         func_dir = config.execution.bids_dir / 'sub-01' / 'func'
         cifti = func_dir / 'sub-01_task-rest_space-fsLR_den-91k_bold.dtseries.nii'
         cifti.touch()
         # nipost indexes each dataset once
         get_layout.cache_clear()
-        monkeypatch.setattr(config.workflow, 'denoise_method', ['nonaggr'])
         run_wf = init_single_run_wf(collect_bold_files('01')[0])
-        cifti_wf = run_wf.get_node('outputs_fsLR_den_91k_wf')
-        assert cifti_wf.get_node('denoise_nonaggr').inputs.bold_file == str(cifti)
-        ds_denoised = cifti_wf.get_node('ds_nonaggrDenoised')
-        assert ds_denoised.inputs.space == 'fsLR'
-        assert ds_denoised.inputs.density == '91k'
-        assert "*fMRIPrep*'s CIFTI dense time series" in run_wf.__postdesc__
+
+    # tedana's series is not sampled; its maps are
+    assert run_wf.get_node('optcom_to_spaces_wf') is None
+    assert len(surface_plans['cifti']) == 2
+    cifti_wf = run_wf.get_node('outputs_fsLR_den_91k_wf')
+    assert cifti_wf.get_node('inputnode').inputs.bold == str(cifti)
+    assert cifti_wf.get_node('denoise_nonaggr').inputs.skip_vols == 2
+    assert cifti_wf.get_node('ds_optcom') is None
+    assert cifti_wf.get_node('metadata_nonaggrDenoised') is None
+    ds_denoised = cifti_wf.get_node('ds_nonaggrDenoised')
+    assert ds_denoised.inputs.space == 'fsLR'
+    assert ds_denoised.inputs.density == '91k'
+    assert ds_denoised.inputs.compress is not True
+    assert "In fsLR (den-91k), *fMRIPrep*'s preprocessed BOLD series" in run_wf.__postdesc__
