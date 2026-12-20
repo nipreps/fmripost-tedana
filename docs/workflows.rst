@@ -125,19 +125,22 @@ Outputs in other spaces
 :py:mod:`~fmripost_tedana.workflows.outputs`
 
 *tedana*'s outputs are in the BOLD reference (``func``).
-In the anatomical and template spaces requested with ``--output-spaces``,
+In the anatomical, template and surface spaces requested with ``--output-spaces``,
+and in CIFTI grayordinates with ``--cifti-output``,
 *fMRIPrep*'s preprocessed BOLD series is denoised with *tedana*'s ICA components,
-as in *fMRIPost-AROMA*, and *tedana*'s T2* and S0 maps are resampled to its grid
-with linear interpolation (see :ref:`outputs`).
+as in *fMRIPost-AROMA* (see :ref:`outputs`).
 
 With ``--force resample``, or where *fMRIPrep*'s series is not found,
-*tedana*'s optimally combined BOLD series (with cubic B-spline interpolation), its T2* and
-S0 maps (with linear interpolation) and the brain mask (with nearest-neighbor
-interpolation) are resampled from the BOLD reference with *nipost*, in a single step
-that combines *fMRIPrep*'s coregistration transforms and, for template spaces,
-its spatial normalization transform, and the resampled series is denoised.
+*tedana*'s optimally combined BOLD series (with cubic B-spline interpolation)
+and the brain mask (with nearest-neighbor interpolation) are resampled from the BOLD
+reference with *nipost*, in a single step that combines *fMRIPrep*'s coregistration
+transforms and, for template spaces, its spatial normalization transform, and the
+resampled series is denoised.
+On surfaces and CIFTI grayordinates, the series is sampled as *fMRIPrep* samples its own,
+from the series resampled to the anatomical space (and, for CIFTI, to MNI152NLin6Asym),
+with *fMRIPrep*'s surfaces and their registration to the template.
 The data are already corrected for head motion and susceptibility distortions
 in the BOLD reference, so these corrections are not applied again.
 
-With ``--cifti-output``, *fMRIPrep*'s CIFTI dense time series is denoised with
-*tedana*'s ICA components at every grayordinate.
+*tedana*'s T2* and S0 maps are resampled from the BOLD reference to every output space,
+in the same way, with linear interpolation.

@@ -6,9 +6,10 @@
    *tedana* runs in the BOLD reference (``func``), where its outputs are written by default.
    In the other spaces of ``--output-spaces``, *fMRIPrep*'s preprocessed BOLD series in
    that space is denoised with *tedana*'s ICA components, or else (and with
-   ``--force resample``) *tedana*'s outputs are resampled to that space
-   (see :ref:`outputs`).
-   Only volumetric spaces are supported: CIFTI outputs are requested with
+   ``--force resample``) *tedana*'s series is generated in that space from the BOLD
+   reference; its T2* and S0 maps are resampled to every space (see :ref:`outputs`).
+   Volumes and surface spaces (``fsnative``, ``fsaverage`` and ``fsLR``, with a ``den``
+   for the templates) are supported; CIFTI outputs are requested with
    ``--cifti-output``.
 
 

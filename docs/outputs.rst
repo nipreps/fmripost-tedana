@@ -143,18 +143,22 @@ Output spaces
 By default, the outputs are only written in the BOLD reference.
 ``--output-spaces`` selects the spaces to write them in:
 ``func`` for the BOLD reference, ``T1w`` (or ``anat``) for the anatomical space,
-and standard spaces such as ``MNI152NLin2009cAsym:res-2``.
-For example, ``--output-spaces func T1w MNI152NLin2009cAsym:res-2``
-writes the outputs in all three.
+standard spaces such as ``MNI152NLin2009cAsym:res-2``,
+and surface spaces: ``fsnative``, ``fsaverage:den-<density>`` and ``fsLR:den-<density>``.
+For example, ``--output-spaces func T1w MNI152NLin2009cAsym:res-2 fsnative``
+writes the outputs in all four.
+``--cifti-output`` adds CIFTI outputs, at 91k or 170k grayordinates.
 
 As in *fMRIPost-AROMA*, the data are denoised in each output space.
 *tedana* estimates its ICA components in the BOLD reference, and their time series
 are the same in every space, so *fMRIPrep*'s preprocessed BOLD series in an output space
 (``space-<space>[_cohort-<label>][_res-<res>]_desc-preproc_bold``, the echoes optimally
-combined by
-*fMRIPrep*) is denoised with them, and nothing is resampled but the T2* and S0 maps.
-The denoised series is limited to *fMRIPrep*'s brain mask in that space, which is copied
-to the outputs.
+combined by *fMRIPrep*; the GIFTI series of both hemispheres of a surface space; or the
+CIFTI dense time series) is denoised with them, and nothing is resampled but the T2*
+and S0 maps.
+In a volume, the denoised series is limited to *fMRIPrep*'s brain mask in that space,
+which is copied to the outputs; surfaces and CIFTI files are denoised at every vertex
+and grayordinate.
 
 These data only match those that *tedana*'s components were estimated from if *fMRIPrep*
 fit T2* and combined the echoes as *tedana* did.
@@ -175,20 +179,29 @@ a warning is logged and shown in the summary of the run in the visual report
 These checks are only made when a denoised series is written.
 
 With ``--force resample``, and in the output spaces in which *fMRIPrep*'s preprocessed
-series is not found, *tedana*'s optimally combined series is instead resampled from
+series is not found, *tedana*'s optimally combined series is instead generated from
 the BOLD reference, and denoised in the output space.
-This series, the T2* and S0 maps, and the brain mask are resampled with *nipost*
+In a volume, this series and the brain mask are resampled with *nipost*
 in a single step, with *fMRIPrep*'s coregistration transforms and, for template spaces,
 its spatial normalization transform; in the anatomical space and in templates without
 a resolution, they keep the resolution of the BOLD data.
-The series is resampled with cubic B-spline interpolation, the T2* and S0 maps with
-linear interpolation, and the brain mask with nearest-neighbor interpolation.
+The series is resampled with cubic B-spline interpolation, and the brain mask with
+nearest-neighbor interpolation.
+On a surface, the series is sampled, as *fMRIPrep* samples its own, from the series
+resampled to the anatomical space; a CIFTI file is made from the series sampled onto
+fsLR and the series resampled to MNI152NLin6Asym.
 With ``--force resample``, the echoes are also generated from the raw data, so that
 all outputs come from one resampling pipeline: the raw dataset must be given, with
 *fMRIPrep*'s derivatives in ``--derivatives``.
 
-The transforms must be in the *fMRIPrep* derivatives in either case.
-The outputs in the target spaces are::
+The T2* and S0 maps are resampled from the BOLD reference to every output space in the
+same way, with linear interpolation: to the grid of *fMRIPrep*'s brain mask where its
+series is denoised, and sampled onto surfaces and CIFTI grayordinates.
+
+The transforms (and, for surfaces and CIFTI files, *fMRIPrep*'s surfaces and their
+registration to the template) must be in the *fMRIPrep* derivatives in either case.
+Nothing is registered anew.
+The outputs in volumes are::
 
   sub-<label>/
     func/
@@ -199,18 +212,32 @@ The outputs in the target spaces are::
       sub-<label>_[specifiers]_space-<space>[_cohort-<label>][_res-<res>]_desc-optcom_bold.nii.gz
 
 The anatomical space is named ``space-T1w``, also when requested as ``anat``.
+On surfaces, the series are GIFTI files of each hemisphere, and the maps shape GIFTI
+files::
 
-The optimally combined series (``desc-optcom``) is only written in the spaces it was
-resampled to: elsewhere, *fMRIPrep*'s preprocessed series is the same data.
-The adaptive mask and the ICA component maps are only written in the BOLD reference,
-and the tables (the mixing matrix and the component metrics) are always written.
+  sub-<label>/
+    func/
+      sub-<label>_[specifiers]_hemi-<L|R>_space-<space>[_den-<density>]_desc-<method>Denoised_bold.func.gii
+      sub-<label>_[specifiers]_hemi-<L|R>_space-<space>[_den-<density>]_desc-optcom_bold.func.gii
+      sub-<label>_[specifiers]_hemi-<L|R>_space-<space>[_den-<density>]_T2starmap.shape.gii
+      sub-<label>_[specifiers]_hemi-<L|R>_space-<space>[_den-<density>]_S0map.shape.gii
 
-With ``--cifti-output``, *fMRIPrep*'s CIFTI dense time series
-(``space-fsLR_den-<density>_bold.dtseries.nii``) is denoised with *tedana*'s ICA
-components, with each method of ``--denoising-method``::
+With ``--cifti-output``, the series are CIFTI dense time series, and the maps dense
+scalar files::
 
   sub-<label>/
     func/
       sub-<label>_[specifiers]_space-fsLR_den-<density>_desc-<method>Denoised_bold.dtseries.nii
+      sub-<label>_[specifiers]_space-fsLR_den-<density>_desc-optcom_bold.dtseries.nii
+      sub-<label>_[specifiers]_space-fsLR_den-<density>_T2starmap.dscalar.nii
+      sub-<label>_[specifiers]_space-fsLR_den-<density>_S0map.dscalar.nii
 
-It cannot be generated: *fMRIPrep* must have been run with the same ``--cifti-output``.
+The optimally combined series (``desc-optcom``) is only written in the spaces it was
+generated in: elsewhere, *fMRIPrep*'s preprocessed series is the same data.
+The adaptive mask and the ICA component maps are only written in the BOLD reference,
+and the tables (the mixing matrix and the component metrics) are always written.
+
+Where *tedana*'s series is generated, it is resampled from its optimally combined series
+in the BOLD reference, so it is interpolated twice (by *fMRIPrep*, then here).
+Rebuilding it from the echoes in each output space with *tedana*'s echo weights is not
+supported yet.

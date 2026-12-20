@@ -443,7 +443,8 @@ class _TedanaDenoiseInputSpec(BaseInterfaceInputSpec):
         mandatory=True,
         desc=(
             "Optimally combined BOLD series: tedana's, or fMRIPrep's in an output space "
-            '(a NIfTI series, or a CIFTI dense time series), with the non-steady-state volumes'
+            '(a NIfTI series, the GIFTI series of one hemisphere, or a CIFTI dense time '
+            'series), with the non-steady-state volumes'
         ),
     )
     mask_file = File(
@@ -474,8 +475,9 @@ class TedanaDenoise(SimpleInterface):
     """Remove tedana's rejected ICA components from optimally combined data.
 
     The data are tedana's optimally combined series in the BOLD reference, or
-    fMRIPrep's (or tedana's, resampled) in an output space, or fMRIPrep's CIFTI dense
-    time series, which is denoised at every grayordinate.
+    fMRIPrep's (or tedana's, resampled) in an output space: a volume, denoised within a
+    mask, the GIFTI series of one hemisphere, denoised at every vertex, or a CIFTI dense
+    time series, denoised at every grayordinate.
     See :func:`denoise_timeseries` for the methods. ``nonaggr`` reproduces tedana's
     denoised series, and ``orthaggr`` its denoised series with ``--tedort``.
     """
@@ -489,6 +491,7 @@ class TedanaDenoise(SimpleInterface):
         import pandas as pd
         from nipype.interfaces.base import isdefined
 
+        from fmripost_tedana.utils import gifti
         from fmripost_tedana.utils.cifti import is_cifti, series_image
 
         bold_img = nb.load(self.inputs.bold_file)
@@ -521,6 +524,21 @@ class TedanaDenoise(SimpleInterface):
             ).astype(np.float32)
             out_file = os.path.join(runtime.cwd, f'{self.inputs.method}Denoised_bold.dtseries.nii')
             series_image(bold_img, denoised, first=skip_vols).to_filename(out_file)
+            self._results['denoised_file'] = out_file
+            return runtime
+
+        if gifti.is_gifti(bold_img):
+            # One data array per volume
+            data = gifti.series_data(bold_img)[skip_vols:]
+            self._check_volumes(data.shape[0], len(mixing))
+            denoised = denoise_timeseries(
+                data,
+                mixing.to_numpy(),
+                **components,
+                method=self.inputs.method,
+            ).astype(np.float32)
+            out_file = os.path.join(runtime.cwd, f'{self.inputs.method}Denoised_bold.func.gii')
+            gifti.series_image(bold_img, denoised, first=skip_vols).to_filename(out_file)
             self._results['denoised_file'] = out_file
             return runtime
 
