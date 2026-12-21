@@ -597,7 +597,8 @@ class workflow(_Config):
     ignore = []
     """Ignore selected aspects of the input dataset: ``slicetiming`` or
     ``fmap-jacobian`` (do not apply them to the raw echoes, whatever fMRIPrep's records
-    say)."""
+    say), or ``goodvoxels`` (sample onto surfaces without the good-voxels mask fMRIPrep
+    wrote)."""
     cifti_output = None
     """Write CIFTI outputs at ``'91k'`` or ``'170k'`` grayordinates: fMRIPrep's CIFTI
     dense time series, denoised, or tedana's series sampled where fMRIPrep wrote none."""
