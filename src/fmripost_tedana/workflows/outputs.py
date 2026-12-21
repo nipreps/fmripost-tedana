@@ -32,17 +32,19 @@ of its (and TemplateFlow's) anatomical transforms. In each output space, either
   and denoised with tedana's ICA components, as fMRIPost-AROMA denoises its series: a
   volume, the GIFTI series of a surface space, or the CIFTI dense time series; or
 - with ``--force resample``, or where fMRIPrep wrote no series, tedana's own optimally
-  combined series (and fMRIPrep's brain mask) is *generated* in that space from the
-  BOLD reference, and denoised there. A volume is resampled in one step with *nipost*;
-  a surface is sampled from the series resampled to the anatomical reference, and the
-  CIFTI file from it and the series resampled to MNI152NLin6Asym, as fMRIPrep samples
-  its own (:mod:`fmripost.workflows.surfaces`).
+  combined series (and fMRIPrep's brain mask) is *generated* in that space, and denoised
+  there. In a volume, it is rebuilt from the raw echoes, each resampled in one step with
+  *nipost* and combined with tedana's echo-combination weights, or, without the raw
+  echoes, resampled from the BOLD reference in one step. A surface is sampled from the
+  series in the anatomical reference, and the CIFTI file from it and the series in
+  MNI152NLin6Asym, as fMRIPrep samples its own (:mod:`fmripost.workflows.surfaces`).
 
 tedana's T2* and S0 maps are written in every output space, generated from the BOLD
 reference (:func:`fmripost.workflows.maps.init_map_to_spaces_wf`).
 
 .. autofunction:: plan_outputs
 .. autoclass:: OutputPlan
+.. autoclass:: RawEchoes
 .. autofunction:: init_series_to_spaces_wf
 .. autofunction:: init_space_outputs_wf
 
@@ -263,19 +265,43 @@ def map_plan(output_plan):
     )
 
 
+@dataclasses.dataclass(frozen=True)
+class RawEchoes:
+    """The raw echoes of a run, which the generated output spaces are made from."""
+
+    #: The raw BOLD series of each echo, in echo order
+    echo_files: tuple[str, ...]
+    #: Metadata of each echo
+    metadata: tuple[dict, ...]
+    #: How fMRIPrep processed the run (:class:`~fmripost.workflows.runs.Generation`)
+    generation: object
+    #: The echo times, in echo order
+    echo_times: tuple[float, ...]
+
+
 def init_series_to_spaces_wf(
     *,
     output_plan,
     run_inputs,
     repetition_time: float,
+    raw_echoes: RawEchoes | None = None,
     omp_nthreads: int = 1,
     mem_gb: float = 1.0,
     name: str = 'optcom_to_spaces_wf',
 ):
     """Generate tedana's optimally combined series in the output spaces fMRIPrep didn't.
 
-    Volumes are resampled from the BOLD reference in one step, with cubic B-splines, and
-    fMRIPrep's brain mask with nearest neighbors
+    With the raw echoes (``raw_echoes``), each volume is made as tedana makes its
+    combined series, without resampling that series: each raw echo is resampled to the
+    volume in one step, as fMRIPrep resamples a series
+    (:func:`~fmripost.workflows.resampling.init_bold_resample_wf`), and the echoes are
+    combined there with tedana's echo-combination weights
+    (:class:`~fmripost_tedana.interfaces.tedana.TedanaEchoWeights`, from its T2* map and
+    adaptive mask), resampled to the volume with linear interpolation. Without them,
+    tedana's combined series is resampled from the BOLD reference in one step, with cubic
+    B-splines, so it is interpolated twice.
+
+    fMRIPrep's brain mask is resampled with nearest neighbors
     (:func:`~fmripost.workflows.maps.init_map_to_spaces_wf`). A surface is sampled from
     the series resampled to the anatomical reference, and the CIFTI file from it and
     the series resampled to MNI152NLin6Asym, as fMRIPrep samples its own
@@ -290,13 +316,22 @@ def init_series_to_spaces_wf(
         The run's collected derivatives.
     repetition_time : :obj:`float`
         Repetition time of the series, for the CIFTI dense time series.
+    raw_echoes : :class:`RawEchoes` or :obj:`None`
+        The raw echoes, to make the volumes from; ``None`` to resample tedana's
+        combined series.
     mem_gb : :obj:`float`
         Memory estimate of a BOLD series in an output space, in GB.
 
     Inputs
     ------
     optcom
-        tedana's optimally combined series, in the BOLD reference.
+        tedana's optimally combined series, in the BOLD reference (without
+        ``raw_echoes``).
+    t2star, adaptive_mask
+        tedana's T2* map and adaptive mask, in the BOLD reference (with ``raw_echoes``).
+    bold_minimal
+        The validated, slice-timing corrected raw echoes, in echo order (with
+        ``raw_echoes``; see :func:`~fmripost_tedana.workflows.echoes.init_echoes_minimal_wf`).
 
     Outputs
     -------
@@ -322,30 +357,35 @@ def init_series_to_spaces_wf(
 
     workflow = Workflow(name=name)
     workflow.__desc__ = ''
-    inputnode = pe.Node(niu.IdentityInterface(fields=['optcom']), name='inputnode')
+    inputnode = pe.Node(
+        niu.IdentityInterface(fields=['optcom', 't2star', 'adaptive_mask', 'bold_minimal']),
+        name='inputnode',
+    )
     outputnode = pe.Node(niu.IdentityInterface(fields=fields), name='outputnode')
 
     sources = _volume_sources(output_plan)
-    order, dtype = RESAMPLED_IMAGES['optcom']
-    resample_wf = init_map_to_spaces_wf(
-        run_plan=_sub_plan(run_plan, sources),
-        run_inputs=run_inputs,
-        order=order,
-        output_dtype=dtype,
-        data="tedana's optimally combined series",
-        omp_nthreads=omp_nthreads,
-        mem_gb=mem_gb,
-        name='resample_optcom_wf',
-    )
-    # The methods text of the volumes is in fMRIPost-tedana's own description
-    resample_wf.__desc__ = None
-    workflow.connect([(inputnode, resample_wf, [('optcom', 'inputnode.in_file')])])
+    if raw_echoes is None:
+        series = _resample_optcom(
+            workflow,
+            inputnode,
+            run_plan=_sub_plan(run_plan, sources),
+            run_inputs=run_inputs,
+            omp_nthreads=omp_nthreads,
+            mem_gb=mem_gb,
+        )
+    else:
+        series = _combine_raw_echoes(
+            workflow,
+            inputnode,
+            raw_echoes=raw_echoes,
+            run_plan=_sub_plan(run_plan, sources),
+            run_inputs=run_inputs,
+            omp_nthreads=omp_nthreads,
+        )
+
     for plan in volumes:
-        workflow.connect([
-            (resample_wf, outputnode, [
-                (f'outputnode.{space_slug(plan)}', space_slug(plan)),
-            ]),
-        ])  # fmt:skip
+        node, field = series[plan.key]
+        workflow.connect([(node, outputnode, [(field, space_slug(plan))])])
 
     if volumes:
         order, dtype = RESAMPLED_IMAGES['bold_mask']
@@ -379,10 +419,9 @@ def init_series_to_spaces_wf(
                 name=f'surf_{slug}_wf',
                 data="tedana's optimally combined series",
             )
+            node, field = series[anat_key]
             workflow.connect([
-                (resample_wf, surface_wf, [
-                    (f'outputnode.{space_slug(plans[anat_key])}', 'inputnode.bold_anat'),
-                ]),
+                (node, surface_wf, [(field, 'inputnode.bold_anat')]),
                 (surface_wf, outputnode, [('outputnode.bold_gifti', slug)]),
             ])  # fmt:skip
             workflow.__desc__ += surface_wf.__desc__
@@ -401,11 +440,11 @@ def init_series_to_spaces_wf(
                 name=f'cifti_{slug}_wf',
                 data="tedana's optimally combined series",
             )
+            anat_node, anat_field = series[anat_key]
+            std_node, std_field = series[volume_key]
             workflow.connect([
-                (resample_wf, cifti_wf, [
-                    (f'outputnode.{space_slug(plans[anat_key])}', 'inputnode.bold_anat'),
-                    (f'outputnode.{space_slug(plans[volume_key])}', 'inputnode.bold_std'),
-                ]),
+                (anat_node, cifti_wf, [(anat_field, 'inputnode.bold_anat')]),
+                (std_node, cifti_wf, [(std_field, 'inputnode.bold_std')]),
                 (cifti_wf, outputnode, [
                     ('outputnode.bold_cifti', slug),
                     ('outputnode.cifti_metadata', f'{slug}_metadata'),
@@ -415,6 +454,128 @@ def init_series_to_spaces_wf(
             cifti_wf.__desc__ = None
 
     return workflow
+
+
+def _resample_optcom(workflow, inputnode, *, run_plan, run_inputs, omp_nthreads, mem_gb):
+    """Resample tedana's combined series to each output volume of ``run_plan``.
+
+    Returns the node and field of the series in each volume, by key.
+    """
+    from fmripost.workflows.maps import init_map_to_spaces_wf
+
+    from fmripost_tedana.workflows.runs import space_slug
+
+    order, dtype = RESAMPLED_IMAGES['optcom']
+    resample_wf = init_map_to_spaces_wf(
+        run_plan=run_plan,
+        run_inputs=run_inputs,
+        order=order,
+        output_dtype=dtype,
+        data="tedana's optimally combined series",
+        omp_nthreads=omp_nthreads,
+        mem_gb=mem_gb,
+        name='resample_optcom_wf',
+    )
+    # The methods text of the volumes is in fMRIPost-tedana's own description
+    resample_wf.__desc__ = None
+    workflow.connect([(inputnode, resample_wf, [('optcom', 'inputnode.in_file')])])
+    return {plan.key: (resample_wf, f'outputnode.{space_slug(plan)}') for plan in run_plan.outputs}
+
+
+def _combine_raw_echoes(workflow, inputnode, *, raw_echoes, run_plan, run_inputs, omp_nthreads):
+    """Resample each raw echo to each output volume of ``run_plan``, and combine them there.
+
+    The echoes are combined with tedana's weights, resampled to each volume with linear
+    interpolation and renormalized there (:class:`~fmripost.interfaces.echoes.CombineEchoes`).
+    Returns the node and field of the series in each volume, by key.
+    """
+    import nibabel as nb
+    from fmripost.interfaces.echoes import CombineEchoes
+    from fmripost.interfaces.nipost import estimate_resample_mem_gb
+    from fmripost.workflows.maps import init_map_to_spaces_wf
+    from fmripost.workflows.resampling import get_target_grid, init_bold_resample_wf
+
+    from fmripost_tedana.interfaces.tedana import TedanaEchoWeights
+    from fmripost_tedana.workflows.runs import space_slug, target_shape
+
+    n_echoes = len(raw_echoes.echo_files)
+    generation = raw_echoes.generation
+    weights = pe.Node(
+        TedanaEchoWeights(echo_times=list(raw_echoes.echo_times)),
+        name='echo_weights',
+    )
+    # Linear, so that the weights of a voxel stay between those of its neighbors
+    weights_wf = init_map_to_spaces_wf(
+        run_plan=run_plan,
+        run_inputs=run_inputs,
+        order=1,
+        output_dtype='float32',
+        data="tedana's echo-combination weights",
+        omp_nthreads=omp_nthreads,
+        name='resample_weights_wf',
+    )
+    weights_wf.__desc__ = None
+    workflow.connect([
+        (inputnode, weights, [
+            ('t2star', 't2star'),
+            ('adaptive_mask', 'adaptive_mask'),
+        ]),
+        (weights, weights_wf, [('out_file', 'inputnode.in_file')]),
+    ])  # fmt:skip
+
+    select = [
+        pe.Node(niu.Select(index=[index]), name=f'select_echo{index + 1}')
+        for index in range(n_echoes)
+    ]
+    for node in select:
+        workflow.connect([(inputnode, node, [('bold_minimal', 'inlist')])])
+
+    shape = nb.load(raw_echoes.echo_files[0]).shape
+    series = {}
+    for plan in run_plan.outputs:
+        slug = space_slug(plan)
+        target = get_target_grid(plan, run_inputs)
+        resample_mem_gb = estimate_resample_mem_gb(
+            shape,
+            target_shape(target, run_inputs.boldrefs.get('run')),
+            fieldmap=bool(run_inputs.fmap_id),
+            jacobian=generation.jacobian,
+        )
+        merge = pe.Node(niu.Merge(n_echoes), name=f'merge_echoes_{slug}')
+        for echo, (select_echo, echo_metadata) in enumerate(
+            zip(select, raw_echoes.metadata, strict=True),
+            start=1,
+        ):
+            echo_wf = init_bold_resample_wf(
+                metadata=echo_metadata,
+                run_inputs=run_inputs,
+                plan=plan,
+                target=target,
+                jacobian=generation.jacobian,
+                fallback_trt=generation.fallback_trt,
+                omp_nthreads=omp_nthreads,
+                mem_gb=resample_mem_gb,
+                name=f'bold_{slug}_echo{echo}_wf',
+            )
+            # The methods text is in fMRIPost-tedana's own description
+            echo_wf.__desc__ = None
+            workflow.connect([
+                (select_echo, echo_wf, [('out', 'inputnode.bold_minimal')]),
+                (echo_wf, merge, [('outputnode.bold', f'in{echo}')]),
+            ])  # fmt:skip
+
+        combine = pe.Node(
+            CombineEchoes(weight_volumes=list(range(n_echoes))),
+            name=f'combine_echoes_{slug}',
+            mem_gb=resample_mem_gb,
+        )
+        workflow.connect([
+            (merge, combine, [('out', 'in_files')]),
+            (weights_wf, combine, [(f'outputnode.{slug}', 'weights')]),
+        ])  # fmt:skip
+        series[plan.key] = (combine, 'out_file')
+
+    return series
 
 
 def init_space_outputs_wf(

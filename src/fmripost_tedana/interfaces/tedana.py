@@ -436,6 +436,118 @@ class CopyTedanaReport(SimpleInterface):
 DENOISING_METHODS = ('aggr', 'nonaggr', 'orthaggr')
 
 
+def echo_weights(t2star, adaptive_mask, echo_times):
+    """Compute the weights tedana combines the echoes with, in each voxel.
+
+    tedana's optimal combination (:func:`tedana.combine.make_optcom`, ``combmode='t2s'``)
+    is a weighted average of the echoes in each voxel, with weights
+    :math:`w_e \\propto TE_e e^{-TE_e / T_2^*}` over the echoes with good signal (the
+    first two where the adaptive mask counts one or two). Rather than restate that rule,
+    tedana combines a series whose volume ``e`` is 1 in echo ``e`` and 0 in the others,
+    so that each combined volume is the weight of one echo.
+
+    Parameters
+    ----------
+    t2star : (S,) :obj:`numpy.ndarray`
+        tedana's T2* map in each voxel (seconds, or milliseconds as tedana accepts them).
+    adaptive_mask : (S,) :obj:`numpy.ndarray`
+        The number of echoes with good signal in each voxel.
+    echo_times : :obj:`list` of :obj:`float`
+        The echo times (seconds, or milliseconds as tedana accepts them).
+
+    Returns
+    -------
+    weights : (S, E) :obj:`numpy.ndarray`
+        The weight of each echo in each voxel. They sum to 1 where the adaptive mask is
+        above 0, and are 0 elsewhere.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> weights = echo_weights(
+    ...     np.array([0.03, 0.03, 0.03]),
+    ...     np.array([3, 2, 0]),
+    ...     [0.015, 0.039, 0.063],
+    ... )
+    >>> np.round(weights, 3)
+    array([[0.332, 0.387, 0.281],
+           [0.461, 0.539, 0.   ],
+           [0.   , 0.   , 0.   ]], dtype=float32)
+
+    """
+    import numpy as np
+    from tedana.combine import make_optcom
+    from tedana.utils import check_t2s_values, check_te_values
+
+    adaptive_mask = np.asarray(adaptive_mask, dtype=int)
+    n_echoes = len(echo_times)
+    weights = np.zeros((adaptive_mask.shape[0], n_echoes), dtype='float32')
+    good = adaptive_mask > 0
+    if not good.any():
+        return weights
+
+    # As tedana_workflow checks its inputs: units are converted to seconds
+    echo_times = check_te_values([float(te) for te in echo_times])
+    t2star = check_t2s_values(np.asarray(t2star, dtype=float)[good])
+    indicators = np.broadcast_to(np.eye(n_echoes), (int(good.sum()), n_echoes, n_echoes))
+    weights[good] = make_optcom(
+        np.array(indicators),
+        echo_times,
+        adaptive_mask[good],
+        t2s=t2star,
+        combmode='t2s',
+    )
+    return weights
+
+
+class _TedanaEchoWeightsInputSpec(BaseInterfaceInputSpec):
+    t2star = File(exists=True, mandatory=True, desc="tedana's T2* map")
+    adaptive_mask = File(exists=True, mandatory=True, desc="tedana's adaptive mask")
+    echo_times = traits.List(traits.Float, mandatory=True, minlen=2, desc='Echo times')
+
+
+class _TedanaEchoWeightsOutputSpec(TraitedSpec):
+    out_file = File(exists=True, desc='The weight of each echo, one volume per echo')
+
+
+class TedanaEchoWeights(SimpleInterface):
+    """Write the weights tedana combines the echoes with (see :func:`echo_weights`).
+
+    The weights are a 4D image on the grid of the T2* map, with one volume per echo in
+    echo order, which sum to 1 in each voxel with signal.
+    """
+
+    input_spec = _TedanaEchoWeightsInputSpec
+    output_spec = _TedanaEchoWeightsOutputSpec
+
+    def _run_interface(self, runtime):
+        import nibabel as nb
+        import numpy as np
+
+        t2star_img = nb.load(self.inputs.t2star)
+        mask_img = nb.load(self.inputs.adaptive_mask)
+        shape = t2star_img.shape[:3]
+        if mask_img.shape[:3] != shape or not np.allclose(mask_img.affine, t2star_img.affine):
+            raise ValueError(
+                f"tedana's T2* map ({self.inputs.t2star}) and adaptive mask "
+                f'({self.inputs.adaptive_mask}) are not on the same grid.'
+            )
+
+        weights = echo_weights(
+            np.asanyarray(t2star_img.dataobj).reshape(-1),
+            np.asanyarray(mask_img.dataobj).reshape(-1),
+            self.inputs.echo_times,
+        )
+        out_img = nb.Nifti1Image(
+            weights.reshape((*shape, len(self.inputs.echo_times))),
+            t2star_img.affine,
+        )
+        out_img.header.set_data_dtype('float32')
+        self._results['out_file'] = os.path.join(runtime.cwd, 'desc-optcom_weights.nii.gz')
+        out_img.to_filename(self._results['out_file'])
+        return runtime
+
+
 class _TedanaDenoiseInputSpec(BaseInterfaceInputSpec):
     method = traits.Enum(*DENOISING_METHODS, mandatory=True, desc='Denoising method')
     bold_file = File(

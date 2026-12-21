@@ -179,17 +179,26 @@ a warning is logged and shown in the summary of the run in the visual report
 These checks are only made when a denoised series is written.
 
 With ``--force resample``, and in the output spaces in which *fMRIPrep*'s preprocessed
-series is not found, *tedana*'s optimally combined series is instead generated from
-the BOLD reference, and denoised in the output space.
-In a volume, this series and the brain mask are resampled with *nipost*
-in a single step, with *fMRIPrep*'s coregistration transforms and, for template spaces,
-its spatial normalization transform; in the anatomical space and in templates without
-a resolution, they keep the resolution of the BOLD data.
-The series is resampled with cubic B-spline interpolation, and the brain mask with
-nearest-neighbor interpolation.
+series is not found, *tedana*'s optimally combined series is instead generated,
+and denoised in the output space.
+When the raw dataset is given (with *fMRIPrep*'s derivatives in ``--derivatives``),
+the series is rebuilt from the raw echoes in each volume, as *tedana* combines them:
+each echo is resampled to the volume in a single step with *nipost*, with *fMRIPrep*'s
+head-motion and susceptibility distortion corrections, its coregistration transforms
+and, for template spaces, its spatial normalization transforms, and the echoes are combined
+there with *tedana*'s echo-combination weights.
+The weights are computed from *tedana*'s T2* map and adaptive mask, as *tedana* weights
+the echoes, resampled to the volume with linear interpolation, and renormalized to sum
+to 1 in each voxel. The series is thus interpolated once.
+Without the raw echoes, or with ``--gscontrol gsr`` (whose global signal regression a
+rebuilt series would not have), *tedana*'s optimally combined series in the BOLD reference
+is resampled instead, with cubic B-spline interpolation, so it is interpolated twice.
+In the anatomical space and in templates without a resolution, the series keeps the
+resolution of the BOLD data, and the brain mask is resampled with nearest-neighbor
+interpolation.
 On a surface, the series is sampled, as *fMRIPrep* samples its own, from the series
-resampled to the anatomical space; a CIFTI file is made from the series sampled onto
-fsLR and the series resampled to MNI152NLin6Asym.
+in the anatomical space; a CIFTI file is made from the series sampled onto
+fsLR and the series in MNI152NLin6Asym.
 With ``--force resample``, the echoes are also generated from the raw data, so that
 all outputs come from one resampling pipeline: the raw dataset must be given, with
 *fMRIPrep*'s derivatives in ``--derivatives``.
@@ -236,8 +245,3 @@ The optimally combined series (``desc-optcom``) is only written in the spaces it
 generated in: elsewhere, *fMRIPrep*'s preprocessed series is the same data.
 The adaptive mask and the ICA component maps are only written in the BOLD reference,
 and the tables (the mixing matrix and the component metrics) are always written.
-
-Where *tedana*'s series is generated, it is resampled from its optimally combined series
-in the BOLD reference, so it is interpolated twice (by *fMRIPrep*, then here).
-Rebuilding it from the echoes in each output space with *tedana*'s echo weights is not
-supported yet.

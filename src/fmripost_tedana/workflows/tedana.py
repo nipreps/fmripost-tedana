@@ -322,7 +322,15 @@ are in the run's section of this report.
     )
     outputnode = pe.Node(
         niu.IdentityInterface(
-            fields=['optcom', 't2star', 's0', 'ica_mixing', 'metrics', *dict(denoised_outputs())],
+            fields=[
+                'optcom',
+                't2star',
+                's0',
+                'adaptive_mask',
+                'ica_mixing',
+                'metrics',
+                *dict(denoised_outputs()),
+            ],
         ),
         name='outputnode',
     )
@@ -391,6 +399,7 @@ are in the run's section of this report.
         (tedana, outputnode, [
             ('optcom', 'optcom'),
             ('t2star', 't2star'),
+            ('adaptive_mask', 'adaptive_mask'),
             ('ica_mixing', 'ica_mixing'),
             ('metrics', 'metrics'),
         ]),

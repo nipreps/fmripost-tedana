@@ -623,3 +623,68 @@ def test_tedana_component_reportlets(tmp_path):
     svg = Path(result.outputs.out_report).read_text()
     assert 'Accepted (2)' in svg
     assert 'Rejected (1)' in svg
+
+
+def test_echo_weights_match_tedana(tmp_path):
+    """Echoes combined with the weights give tedana's optimally combined series."""
+    import nibabel as nb
+    import numpy as np
+    import pytest
+    from fmripost.interfaces.echoes import CombineEchoes
+    from tedana.combine import make_optcom
+
+    from fmripost_tedana.interfaces.tedana import TedanaEchoWeights
+
+    rng = np.random.default_rng(0)
+    shape, n_vols = (4, 3, 2), 6
+    echo_times = [0.012, 0.028, 0.044, 0.060]
+    n_echoes = len(echo_times)
+    affine = np.diag([2.0, 2.0, 2.0, 1.0])
+    data = rng.normal(100, 10, size=(*shape, n_echoes, n_vols))
+    t2star = rng.uniform(0.01, 0.08, size=shape)
+    # Every number of good echoes, including none, one and two
+    adaptive_mask = rng.integers(0, n_echoes + 1, size=shape)
+    adaptive_mask.flat[: n_echoes + 1] = np.arange(n_echoes + 1)
+
+    nb.Nifti1Image(t2star, affine).to_filename(tmp_path / 't2star.nii.gz')
+    nb.Nifti1Image(adaptive_mask.astype('uint8'), affine).to_filename(tmp_path / 'mask.nii.gz')
+    echoes = []
+    for echo in range(n_echoes):
+        echoes.append(str(tmp_path / f'echo{echo}.nii.gz'))
+        nb.Nifti1Image(data[..., echo, :].astype('float32'), affine).to_filename(echoes[-1])
+
+    result = TedanaEchoWeights(
+        t2star=str(tmp_path / 't2star.nii.gz'),
+        adaptive_mask=str(tmp_path / 'mask.nii.gz'),
+        echo_times=echo_times,
+    ).run(cwd=str(tmp_path))
+    weights = nb.load(result.outputs.out_file)
+    assert weights.shape == (*shape, n_echoes)
+    sums = weights.get_fdata().sum(-1)
+    np.testing.assert_allclose(sums[adaptive_mask > 0], 1, atol=1e-5)
+    assert not sums[adaptive_mask == 0].any()
+
+    combined = CombineEchoes(
+        in_files=echoes,
+        weights=result.outputs.out_file,
+        weight_volumes=list(range(n_echoes)),
+    ).run(cwd=str(tmp_path))
+    good = adaptive_mask > 0
+    expected = make_optcom(
+        data[good],
+        echo_times,
+        adaptive_mask[good],
+        t2s=t2star[good],
+        combmode='t2s',
+    )
+    actual = nb.load(combined.outputs.out_file).get_fdata()
+    np.testing.assert_allclose(actual[good], expected, rtol=1e-5)
+
+    # Maps on different grids are refused
+    nb.Nifti1Image(adaptive_mask[:3].astype('uint8'), affine).to_filename(tmp_path / 'bad.nii.gz')
+    with pytest.raises(ValueError, match='not on the same grid'):
+        TedanaEchoWeights(
+            t2star=str(tmp_path / 't2star.nii.gz'),
+            adaptive_mask=str(tmp_path / 'bad.nii.gz'),
+            echo_times=echo_times,
+        ).run(cwd=str(tmp_path))
