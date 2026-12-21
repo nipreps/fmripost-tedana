@@ -31,6 +31,7 @@
 from functools import cache
 from pathlib import Path
 
+from fmripost.workflows.runs import estimate_datasink_mem_gb
 from nipype.interfaces import utility as niu
 from nipype.pipeline import engine as pe
 
@@ -112,6 +113,7 @@ def init_tedana_wf(
     mixing: str | None = None,
     external_regressors: dict | None = None,
     inputs_description: str | None = None,
+    bold_shape: tuple | None = None,
     name: str = 'tedana_wf',
 ):
     """Denoise the echoes of one multi-echo BOLD run with tedana.
@@ -166,6 +168,9 @@ def init_tedana_wf(
         (see :func:`tree_uses_external_regressors`).
     inputs_description : :obj:`str` or None
         Description of the inputs, from ``--tedana-inputs``, added to the boilerplate.
+    bold_shape : :obj:`tuple` or None
+        Shape of an echo's series, to estimate the memory that writing out a series, or
+        the maps of the components (at most one per volume), needs.
     name : :obj:`str`
         Name of the workflow.
 
@@ -422,7 +427,9 @@ are in the run's section of this report.
                 **entities,
             ),
             name=f'ds_{output}',
-            run_without_submitting=True,
+            mem_gb=estimate_datasink_mem_gb(
+                bold_shape if output in ('optcom', 'ica_components') else None
+            ),
         )
         workflow.connect([(tedana, ds_output, [(output, 'in_file')])])
 
@@ -451,7 +458,7 @@ are in the run's section of this report.
                     **entities,
                 ),
                 name=f'ds_{output}',
-                run_without_submitting=True,
+                mem_gb=estimate_datasink_mem_gb(bold_shape),
             )
             workflow.connect([(denoise, ds_denoised, [('denoised_file', 'in_file')])])
 
@@ -508,7 +515,7 @@ are in the run's section of this report.
                 extension='.svg',
             ),
             name=f'ds_report_{reportlet.name}',
-            run_without_submitting=True,
+            mem_gb=estimate_datasink_mem_gb(),
         )
         workflow.connect([(reportlet, ds_reportlet, [('out_report', 'in_file')])])
 
@@ -523,7 +530,7 @@ are in the run's section of this report.
                 extension='.html',
             ),
             name=f'ds_report_{reportlet.name}',
-            run_without_submitting=True,
+            mem_gb=estimate_datasink_mem_gb(),
         )
         workflow.connect([(reportlet, ds_reportlet, [('out_report', 'in_file')])])
 
@@ -538,7 +545,7 @@ are in the run's section of this report.
         ),
         iterfield=['in_file', 'desc'],
         name='ds_report_figures',
-        run_without_submitting=True,
+        mem_gb=estimate_datasink_mem_gb(),
     )
     workflow.connect([
         (tedana, ds_report_figures, [
@@ -727,7 +734,7 @@ def init_carpetplot_wf(
                 extension='.svg',
             ),
             name=f'ds_report_{bold_series}_carpetplot',
-            run_without_submitting=True,
+            mem_gb=estimate_datasink_mem_gb(),
         )
         workflow.connect([
             (inputnode, carpetplot, [(bold_series, 'in_nifti')]),

@@ -37,6 +37,7 @@ from copy import deepcopy
 from pathlib import Path
 
 import yaml
+from fmripost.workflows.runs import estimate_datasink_mem_gb, output_shape
 from nipype.pipeline import engine as pe
 from packaging.version import Version
 
@@ -200,7 +201,7 @@ It is released under the
             datatype='figures',
         ),
         name='ds_report_summary',
-        run_without_submitting=True,
+        mem_gb=estimate_datasink_mem_gb(),
     )
     workflow.connect([(summary, ds_report_summary, [('out_report', 'in_file')])])
 
@@ -212,7 +213,7 @@ It is released under the
             datatype='figures',
         ),
         name='ds_report_about',
-        run_without_submitting=True,
+        mem_gb=estimate_datasink_mem_gb(),
     )
     workflow.connect([(about, ds_report_about, [('out_report', 'in_file')])])
 
@@ -281,6 +282,7 @@ def init_single_run_wf(bold_file):
     preprocessed echo in derivatives-only mode. Outputs and workflows are named without
     the ``echo`` entity.
     """
+    import nibabel as nb
     from fmripost.utils import fmriprep_records as records
     from fmripost.utils.collect import collect_run, drop_echo
     from fmripost.utils.misc import estimate_bold_mem_usage
@@ -356,7 +358,7 @@ def init_single_run_wf(bold_file):
         force_resample=force_resample,
     )
     echo_times = get_echo_times(echo_files, layouts=[config.execution.layout])
-    mem_gb = estimate_bold_mem_usage(echo_files[0])[1]
+    n_volumes, mem_gb = estimate_bold_mem_usage(echo_files[0])
 
     configs = records.find_fmriprep_configs(datasets, run_inputs.entities)
     run_warnings = []
@@ -375,6 +377,7 @@ def init_single_run_wf(bold_file):
         echo_times=echo_times,
         skip_vols=skip_vols,
         mem_gb=_tedana_mem_gb(echo_files),
+        bold_shape=nb.load(echo_files[0]).shape,
         native_outputs=output_plan.native,
         **tedana_inputs,
     )
@@ -467,6 +470,7 @@ def init_single_run_wf(bold_file):
         has_s0=has_s0,
         repetition_time=_bold_metadata(echo_files[0])['RepetitionTime'],
         mem_gb=mem_gb['resampled'],
+        n_volumes=n_volumes,
         raw_echoes=raw_echoes,
         minimal=minimal,
     )
@@ -585,6 +589,7 @@ def _connect_space_outputs(
     has_s0,
     repetition_time,
     mem_gb,
+    n_volumes,
     raw_echoes=None,
     minimal=None,
 ):
@@ -659,6 +664,7 @@ def _connect_space_outputs(
             skip_vols=skip_vols,
             mem_gb=mem_gb,
             has_s0=has_s0,
+            bold_shape=output_shape(plan, run_inputs, n_volumes),
         )
         workflow.connect([
             (tedana_wf, space_wf, [

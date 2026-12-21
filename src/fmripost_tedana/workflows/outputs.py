@@ -56,6 +56,7 @@ import dataclasses
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
+from fmripost.workflows.runs import estimate_datasink_mem_gb
 from nipype.interfaces import utility as niu
 from nipype.pipeline import engine as pe
 
@@ -598,6 +599,7 @@ def init_space_outputs_wf(
     skip_vols: int,
     mem_gb: float,
     has_s0: bool = True,
+    bold_shape: tuple | None = None,
     name: str | None = None,
 ):
     """Write tedana's outputs in one output space other than the BOLD reference.
@@ -655,6 +657,9 @@ def init_space_outputs_wf(
         Memory estimate of a BOLD series in the space, in GB.
     has_s0 : :obj:`bool`
         Whether there is an S0 map (tedana estimates none when it is given a T2* map).
+    bold_shape : :obj:`tuple` or None
+        Shape of the series (see :func:`fmripost.workflows.runs.output_shape`), to
+        estimate the memory that writing it out needs.
     name : :obj:`str`
         Name of the workflow.
 
@@ -717,7 +722,7 @@ def init_space_outputs_wf(
 
         return pe.Node(interface, name=node_name, **kwargs)
 
-    def _sink(output, metadata=None):
+    def _sink(output, metadata=None, shape=None):
         output_entities = dict(entities[output])
         if kind != 'volume':
             # GIFTI and CIFTI files keep their extensions
@@ -732,7 +737,7 @@ def init_space_outputs_wf(
             ),
             f'ds_{output}',
             ['in_file', 'hemi'],
-            run_without_submitting=True,
+            mem_gb=estimate_datasink_mem_gb(shape),
         )
         if surface:
             ds_output.inputs.hemi = ['L', 'R']
@@ -756,7 +761,7 @@ def init_space_outputs_wf(
         if kind == 'volume':
             inputnode.inputs.bold_mask = plan.mask
     else:
-        ds_optcom = _sink('optcom', 'metadata' if kind == 'cifti' else None)
+        ds_optcom = _sink('optcom', 'metadata' if kind == 'cifti' else None, bold_shape)
         workflow.connect([(inputnode, ds_optcom, [('bold', 'in_file')])])
 
     if kind == 'volume':
@@ -775,7 +780,11 @@ def init_space_outputs_wf(
             ['bold_file'],
             mem_gb=mem_gb,
         )
-        ds_denoised = _sink(output, 'metadata' if kind == 'cifti' and not collected else None)
+        ds_denoised = _sink(
+            output,
+            'metadata' if kind == 'cifti' and not collected else None,
+            bold_shape,
+        )
         workflow.connect([
             (inputnode, denoise, [
                 ('bold', 'bold_file'),
