@@ -112,6 +112,7 @@ def plan_outputs(
     *,
     cifti_density: str | None = None,
     force_resample: bool = False,
+    ignore_goodvoxels: bool = False,
 ) -> OutputPlan:
     """Decide how tedana's outputs are obtained in each output space.
 
@@ -134,6 +135,9 @@ def plan_outputs(
         The grayordinate density of the CIFTI output (``--cifti-output``), if any.
     force_resample : :obj:`bool`
         Generate every space, even those fMRIPrep wrote.
+    ignore_goodvoxels : :obj:`bool`
+        Sample onto surfaces without fMRIPrep's good-voxels mask (``--ignore goodvoxels``).
+        It has no effect on the series fMRIPrep wrote, which is logged as a warning.
 
     Raises
     ------
@@ -152,6 +156,7 @@ def plan_outputs(
         has_raw_bold=False,
         multi_echo=False,
         from_boldref=True,
+        ignore_goodvoxels=ignore_goodvoxels,
         cifti_density=cifti_density,
     )
     collected = {}
@@ -160,6 +165,14 @@ def plan_outputs(
             fmriprep = _collected_plan(plan, run_inputs)
             if fmriprep is not None:
                 collected[plan.key] = fmriprep
+
+    sampled = [key for key, plan in collected.items() if plan.kind in ('surface', 'cifti')]
+    if ignore_goodvoxels and sampled:
+        config.loggers.workflow.warning(
+            "--ignore goodvoxels has no effect on fMRIPrep's preprocessed series "
+            f"({', '.join(sampled)}), only on tedana's maps there; use --force resample to "
+            "generate tedana's series."
+        )
 
     return OutputPlan(run_plan=run_plan, collected=collected)
 
