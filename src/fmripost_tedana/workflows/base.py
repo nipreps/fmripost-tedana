@@ -620,6 +620,7 @@ def _connect_space_outputs(
             run_inputs=run_inputs,
             repetition_time=repetition_time,
             raw_echoes=raw_echoes,
+            skip_vols=skip_vols,
             omp_nthreads=config.nipype.omp_nthreads,
             mem_gb=mem_gb,
         )
@@ -802,7 +803,8 @@ def _outputs_desc(output_plan, has_s0=True, from_echoes=False) -> str:
             f'*nipost* {_nipost_version()}, and the echoes were combined there with '
             "*tedana*'s echo-combination weights (computed from its T2* map and adaptive "
             'mask, as *tedana* combines the echoes), resampled to the same grid with linear '
-            'interpolation and renormalized to sum to 1 in each voxel.\n'
+            'interpolation and renormalized to sum to 1 in each voxel. The non-steady-state '
+            'volumes *tedana* removed were removed from it as well.\n'
         )
 
     if volumes:

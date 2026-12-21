@@ -299,6 +299,7 @@ def init_series_to_spaces_wf(
     run_inputs,
     repetition_time: float,
     raw_echoes: RawEchoes | None = None,
+    skip_vols: int = 0,
     omp_nthreads: int = 1,
     mem_gb: float = 1.0,
     name: str = 'optcom_to_spaces_wf',
@@ -311,7 +312,8 @@ def init_series_to_spaces_wf(
     (:func:`~fmripost.workflows.resampling.init_bold_resample_wf`), and the echoes are
     combined there with tedana's echo-combination weights
     (:class:`~fmripost_tedana.interfaces.tedana.TedanaEchoWeights`, from its T2* map and
-    adaptive mask), resampled to the volume with linear interpolation. Without them,
+    adaptive mask), resampled to the volume with linear interpolation. The
+    non-steady-state volumes, which tedana removed, are removed afterwards. Without them,
     tedana's combined series is resampled from the BOLD reference in one step, with cubic
     B-splines, so it is interpolated twice.
 
@@ -333,6 +335,9 @@ def init_series_to_spaces_wf(
     raw_echoes : :class:`RawEchoes` or :obj:`None`
         The raw echoes, to make the volumes from; ``None`` to resample tedana's
         combined series.
+    skip_vols : :obj:`int`
+        Number of non-steady-state volumes, which tedana removed from its combined series.
+        They are removed from the series made from the raw echoes.
     mem_gb : :obj:`float`
         Memory estimate of a BOLD series in an output space, in GB.
 
@@ -394,6 +399,7 @@ def init_series_to_spaces_wf(
             raw_echoes=raw_echoes,
             run_plan=_sub_plan(run_plan, sources),
             run_inputs=run_inputs,
+            skip_vols=skip_vols,
             omp_nthreads=omp_nthreads,
         )
 
@@ -496,11 +502,22 @@ def _resample_optcom(workflow, inputnode, *, run_plan, run_inputs, omp_nthreads,
     return {plan.key: (resample_wf, f'outputnode.{space_slug(plan)}') for plan in run_plan.outputs}
 
 
-def _combine_raw_echoes(workflow, inputnode, *, raw_echoes, run_plan, run_inputs, omp_nthreads):
+def _combine_raw_echoes(
+    workflow,
+    inputnode,
+    *,
+    raw_echoes,
+    run_plan,
+    run_inputs,
+    skip_vols,
+    omp_nthreads,
+):
     """Resample each raw echo to each output volume of ``run_plan``, and combine them there.
 
     The echoes are combined with tedana's weights, resampled to each volume with linear
     interpolation and renormalized there (:class:`~fmripost.interfaces.echoes.CombineEchoes`).
+    The first ``skip_vols`` volumes, which tedana removed from its own series, are removed
+    last: fMRIPrep's head-motion transforms have one per volume of the raw series.
     Returns the node and field of the series in each volume, by key.
     """
     import nibabel as nb
@@ -588,6 +605,15 @@ def _combine_raw_echoes(workflow, inputnode, *, raw_echoes, run_plan, run_inputs
             (weights_wf, combine, [(f'outputnode.{slug}', 'weights')]),
         ])  # fmt:skip
         series[plan.key] = (combine, 'out_file')
+        if skip_vols:
+            drop_nss = pe.Node(
+                niu.Function(function=_drop_volumes, output_names=['out_file']),
+                name=f'drop_nss_{slug}',
+                mem_gb=resample_mem_gb,
+            )
+            drop_nss.inputs.skip_vols = skip_vols
+            workflow.connect([(combine, drop_nss, [('out_file', 'in_file')])])
+            series[plan.key] = (drop_nss, 'out_file')
 
     return series
 
@@ -797,6 +823,17 @@ def init_space_outputs_wf(
             workflow.connect([(inputnode, denoise, [('bold_mask', 'mask_file')])])
 
     return workflow
+
+
+def _drop_volumes(in_file, skip_vols):
+    """Remove the first ``skip_vols`` volumes of a BOLD series."""
+    from pathlib import Path
+
+    import nibabel as nb
+
+    out_file = Path(Path(in_file).name).absolute()
+    nb.load(in_file).slicer[..., skip_vols:].to_filename(out_file)
+    return str(out_file)
 
 
 def _read_json(in_file):
