@@ -675,13 +675,13 @@ def init_carpetplot_wf(
         )
         resample_segmentation.inputs.invert_transform_flags = [True] * len(coreg_xfms) + [False]
         merge_xfms = pe.Node(
-            niu.Function(function=_append, output_names=['out']),
+            niu.Function(function=_join_xfms, output_names=['out']),
             name='merge_xfms',
             run_without_submitting=True,
         )
-        merge_xfms.inputs.items = list(coreg_xfms)
+        merge_xfms.inputs.coreg_xfms = list(coreg_xfms)
         workflow.connect([
-            (inputnode, merge_xfms, [('std2anat_xfm', 'item')]),
+            (inputnode, merge_xfms, [('std2anat_xfm', 'std2anat_xfm')]),
             (merge_xfms, resample_segmentation, [('out', 'transforms')]),
         ])  # fmt:skip
     else:
@@ -746,9 +746,13 @@ def init_carpetplot_wf(
     return workflow
 
 
-def _append(items, item):
-    """Append an item to a list."""
-    return [*items, item]
+def _join_xfms(coreg_xfms, std2anat_xfm):
+    """List the coregistration transforms, and then the transform from the template.
+
+    A nipype node cannot have an input named ``items``: it hides the ``items`` method
+    of the node's inputs, which nipype calls to list the inputs of a workflow.
+    """
+    return [*coreg_xfms, std2anat_xfm]
 
 
 def _carpet_parcellation(segmentation, source):

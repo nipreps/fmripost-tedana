@@ -25,6 +25,8 @@
 import json
 import os
 
+import nibabel as nb
+import numpy as np
 import pytest
 
 from fmripost_tedana import config
@@ -353,6 +355,39 @@ def test_init_single_run_wf_mixing(tmp_path):
         assert 'Components from fMRIPost-AROMA.' in tedana_wf.__desc__
 
 
+def test_init_carpetplot_wf_template(tmp_path, monkeypatch):
+    """With the template's parcellation, the workflow's inputs can be listed.
+
+    nipype lists the inputs of every node when ``workflow.inputs`` is accessed, which
+    fails if a node has an input named like a method of its inputs (e.g., ``items``).
+    """
+    from fmripost_tedana.workflows.tedana import init_carpetplot_wf
+
+    atlas = tmp_path / 'atlas.nii.gz'
+    atlas.touch()
+    monkeypatch.setattr('templateflow.api.get', lambda *args, **kwargs: atlas)
+    coreg_xfm = 'from-boldref_to-T1w_mode-image_desc-coreg_xfm.txt'
+    std2anat_xfm = 'from-MNI152NLin2009cAsym_to-T1w_mode-image_xfm.h5'
+    with mock_config():
+        carpetplot_wf = init_carpetplot_wf(
+            bold_file='sub-01_task-rest_bold.nii.gz',
+            series=('optcom',),
+            metadata={'RepetitionTime': 2.0},
+            skip_vols=0,
+            segmentation='template',
+            coreg_xfms=[coreg_xfm],
+            mem_gb=1,
+        )
+        carpetplot_wf.inputs.inputnode.std2anat_xfm = std2anat_xfm
+
+    assert carpetplot_wf.get_node('inputnode').inputs.std2anat_xfm == std2anat_xfm
+    # ANTs applies them to the points of the BOLD reference in this order
+    merge_xfms = carpetplot_wf.get_node('merge_xfms')
+    merge_xfms.base_dir = tmp_path
+    merge_xfms.inputs.std2anat_xfm = std2anat_xfm
+    assert merge_xfms.run().outputs.out == [coreg_xfm, std2anat_xfm]
+
+
 def test_init_single_run_wf_tedana_inputs():
     """The run's echoes, echo times and mask are passed to tedana, in echo order."""
     with mock_config():
@@ -635,6 +670,67 @@ def test_init_single_run_wf_rebuild_from_raw_echoes(tmp_path, templates, monkeyp
         ('out_file', 'MNI152NLin2009cAsym_res_2'),
     ]
     assert 'rebuilt from the raw echoes' in run_wf.__postdesc__
+
+
+def test_init_single_run_wf_rebuild_drops_dummy_scans(tmp_path, templates, monkeypatch):
+    """A series rebuilt from the raw echoes has the volumes of tedana's own series."""
+    with mock_config():
+        _raw_without_preprocessed_echoes(tmp_path, keep_echoes=True)
+        _set_output_spaces('MNI152NLin2009cAsym:res-2')
+        monkeypatch.setattr(config.workflow, 'dummy_scans', 2)
+        monkeypatch.setattr(config.workflow, 'denoise_method', ['nonaggr'])
+        run_wf = init_single_run_wf(collect_bold_files('01')[0])
+
+    slug = 'MNI152NLin2009cAsym_res_2'
+    series_wf = run_wf.get_node('optcom_to_spaces_wf')
+    assert series_wf.get_node(f'drop_nss_{slug}').inputs.skip_vols == 2
+    assert _edges(series_wf, f'drop_nss_{slug}', 'outputnode') == [('out_file', slug)]
+    # They are not removed again before denoising
+    assert run_wf.get_node(f'outputs_{slug}_wf.denoise_nonaggr').inputs.skip_vols == 0
+
+
+def test_drop_volumes(tmp_path, monkeypatch):
+    from fmripost_tedana.workflows.outputs import _drop_volumes
+
+    data = np.arange(2 * 2 * 2 * 5, dtype='float32').reshape((2, 2, 2, 5))
+    in_file = tmp_path / 'bold.nii.gz'
+    img = nb.Nifti1Image(data, np.eye(4))
+    img.header.set_zooms((1, 1, 1, 2.0))
+    img.to_filename(in_file)
+    (tmp_path / 'out').mkdir()
+    monkeypatch.chdir(tmp_path / 'out')
+    out_img = nb.load(_drop_volumes(str(in_file), 2))
+    assert np.array_equal(out_img.get_fdata(), data[..., 2:])
+    assert out_img.header.get_zooms()[3] == 2.0
+
+
+@pytest.mark.parametrize(
+    ('suffix', 'extension'),
+    [('bold', 'nii.gz'), ('T2starmap', 'nii.gz'), ('mixing', 'tsv'), ('metrics', 'tsv')],
+)
+def test_output_names_keep_run_entities(suffix, extension):
+    """Runs that differ in one entity have different output names."""
+    from bids.layout.writing import build_path
+
+    from fmripost_tedana.interfaces.bids import DerivativesDataSink
+
+    entities = {
+        'subject': '01',
+        'task': 'rest',
+        'acquisition': 'a',
+        'ceagent': 'b',
+        'reconstruction': 'c',
+        'direction': 'AP',
+        'run': 1,
+        'part': 'mag',
+        'chunk': 2,
+        'suffix': suffix,
+        'extension': extension,
+    }
+    assert build_path(entities, DerivativesDataSink._file_patterns) == (
+        'sub-01/func/sub-01_task-rest_acq-a_ce-b_rec-c_dir-AP_run-1_part-mag_chunk-2'
+        f'_{suffix}.{extension}'
+    )
 
 
 def test_init_single_run_wf_force_resample_derivatives_only(monkeypatch):
