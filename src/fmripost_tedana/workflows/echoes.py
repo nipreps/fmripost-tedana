@@ -33,6 +33,7 @@ resamples the echoes it writes.
 .. autofunction:: select_echoes
 .. autofunction:: missing_for_echoes
 .. autofunction:: init_raw_echoes_wf
+.. autofunction:: init_echoes_minimal_wf
 
 """
 
@@ -207,37 +208,40 @@ def init_raw_echoes_wf(
     -------
     echo_files
         The echoes, in the run's BOLD reference, in echo order.
+    bold_minimal
+        The validated, slice-timing corrected raw echoes, in echo order (for
+        :func:`~fmripost_tedana.workflows.outputs.init_series_to_spaces_wf`).
 
     """
     import nibabel as nb
     from fmripost.interfaces.nipost import estimate_resample_mem_gb
-    from fmripost.workflows.resampling import (
-        get_target_grid,
-        init_bold_minimal_wf,
-        init_bold_resample_wf,
-    )
+    from fmripost.workflows.resampling import get_target_grid, init_bold_resample_wf
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
 
     from fmripost_tedana.workflows.runs import target_shape
 
     workflow = Workflow(name=name)
-    outputnode = pe.Node(niu.IdentityInterface(fields=['echo_files']), name='outputnode')
+    outputnode = pe.Node(
+        niu.IdentityInterface(fields=['echo_files', 'bold_minimal']),
+        name='outputnode',
+    )
     merge_echoes = pe.Node(niu.Merge(len(echo_files)), name='merge_echoes')
-    workflow.connect([(merge_echoes, outputnode, [('out', 'echo_files')])])
+    merge_minimal = pe.Node(niu.Merge(len(echo_files)), name='merge_minimal')
+    workflow.connect([
+        (merge_echoes, outputnode, [('out', 'echo_files')]),
+        (merge_minimal, outputnode, [('out', 'bold_minimal')]),
+    ])  # fmt:skip
 
     target = get_target_grid(ECHO_PLAN, run_inputs)
+    minimal_wfs = _minimal_wfs(echo_files, metadata, generation)
     descs = []
-    for echo, (echo_file, echo_metadata) in enumerate(
-        zip(echo_files, metadata, strict=True),
+    for echo, (echo_file, echo_metadata, bold_minimal_wf) in enumerate(
+        zip(echo_files, metadata, minimal_wfs, strict=True),
         start=1,
     ):
-        bold_minimal_wf = init_bold_minimal_wf(
-            bold_file=echo_file,
-            metadata=echo_metadata,
-            stc=generation.stc,
-            stc_skip_vols=generation.stc_skip_vols,
-            name=f'bold_minimal_echo{echo}_wf',
-        )
+        workflow.connect([
+            (bold_minimal_wf, merge_minimal, [('outputnode.bold_minimal', f'in{echo}')]),
+        ])  # fmt:skip
         mem_gb = estimate_resample_mem_gb(
             nb.load(echo_file).shape,
             target_shape(target),
@@ -273,4 +277,56 @@ def init_raw_echoes_wf(
         f'The {len(echo_files)} echoes were generated from the raw data ({reason}), '
         f'each as follows. {"".join(descs)}'
     )
+    return workflow
+
+
+def _minimal_wfs(echo_files, metadata, generation):
+    """Validate and slice-timing correct each raw echo, as fMRIPrep corrected the run."""
+    from fmripost.workflows.resampling import init_bold_minimal_wf
+
+    return [
+        init_bold_minimal_wf(
+            bold_file=echo_file,
+            metadata=echo_metadata,
+            stc=generation.stc,
+            stc_skip_vols=generation.stc_skip_vols,
+            name=f'bold_minimal_echo{echo}_wf',
+        )
+        for echo, (echo_file, echo_metadata) in enumerate(
+            zip(echo_files, metadata, strict=True),
+            start=1,
+        )
+    ]
+
+
+def init_echoes_minimal_wf(*, echo_files, metadata, generation, name='echoes_minimal_wf'):
+    """Validate and slice-timing correct each raw echo, without resampling it.
+
+    For a run whose echoes tedana takes from fMRIPrep, when the output spaces fMRIPrep
+    did not write are generated from the raw echoes
+    (:func:`~fmripost_tedana.workflows.outputs.init_series_to_spaces_wf`).
+
+    Outputs
+    -------
+    bold_minimal
+        The validated, slice-timing corrected raw echoes, in echo order.
+
+    """
+    from niworkflows.engine.workflows import LiterateWorkflow as Workflow
+
+    workflow = Workflow(name=name)
+    outputnode = pe.Node(niu.IdentityInterface(fields=['bold_minimal']), name='outputnode')
+    merge_minimal = pe.Node(niu.Merge(len(echo_files)), name='merge_minimal')
+    workflow.connect([(merge_minimal, outputnode, [('out', 'bold_minimal')])])
+    minimal_wfs = _minimal_wfs(echo_files, metadata, generation)
+    for echo, bold_minimal_wf in enumerate(minimal_wfs, start=1):
+        workflow.connect([
+            (bold_minimal_wf, merge_minimal, [('outputnode.bold_minimal', f'in{echo}')]),
+        ])  # fmt:skip
+
+    # Every echo is processed alike, so the boilerplate describes the first one
+    workflow.__desc__ = minimal_wfs[0].__desc__ or ''
+    for bold_minimal_wf in minimal_wfs:
+        bold_minimal_wf.__desc__ = ''
+
     return workflow

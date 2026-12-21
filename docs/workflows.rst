@@ -131,16 +131,23 @@ and in CIFTI grayordinates with ``--cifti-output``,
 as in *fMRIPost-AROMA* (see :ref:`outputs`).
 
 With ``--force resample``, or where *fMRIPrep*'s series is not found,
-*tedana*'s optimally combined BOLD series (with cubic B-spline interpolation)
-and the brain mask (with nearest-neighbor interpolation) are resampled from the BOLD
-reference with *nipost*, in a single step that combines *fMRIPrep*'s coregistration
-transforms and, for template spaces, its spatial normalization transform, and the
-resampled series is denoised.
+*tedana*'s optimally combined BOLD series is generated in the output space, and denoised.
+With the raw dataset, it is rebuilt from the raw echoes, so it is interpolated once: each
+echo is resampled to the volume with *nipost*, in a single step that combines *fMRIPrep*'s
+head-motion and susceptibility distortion corrections, its coregistration transforms and,
+for template spaces, its spatial normalization transforms
+(:py:func:`~fmripost_tedana.workflows.outputs.init_series_to_spaces_wf`), and the echoes are
+combined there with the weights *tedana* combines them with in the BOLD reference
+(:py:class:`~fmripost_tedana.interfaces.tedana.TedanaEchoWeights`, from its T2* map and
+adaptive mask), resampled with linear interpolation.
+Without the raw echoes, or with ``--gscontrol gsr``, *tedana*'s combined series is
+resampled from the BOLD reference (with cubic B-spline interpolation) with the
+coregistration and normalization transforms only, as it is already corrected for head
+motion and susceptibility distortions there.
+The brain mask is resampled with nearest-neighbor interpolation.
 On surfaces and CIFTI grayordinates, the series is sampled as *fMRIPrep* samples its own,
-from the series resampled to the anatomical space (and, for CIFTI, to MNI152NLin6Asym),
+from the series in the anatomical space (and, for CIFTI, in MNI152NLin6Asym),
 with *fMRIPrep*'s surfaces and their registration to the template.
-The data are already corrected for head motion and susceptibility distortions
-in the BOLD reference, so these corrections are not applied again.
 
 *tedana*'s T2* and S0 maps are resampled from the BOLD reference to every output space,
 in the same way, with linear interpolation.

@@ -565,10 +565,28 @@ def test_init_single_run_wf_force_resample(tmp_path, templates, monkeypatch):
         assert run_wf.get_node('raw_echoes_wf') is not None
         assert 'as requested with `--force resample`' in run_wf.__desc__
         anat_wf = run_wf.get_node('outputs_T1w_wf')
+        # The output spaces are rebuilt from the raw echoes tedana denoised, as
+        # prepared for it, and combined with tedana's weights
+        series_wf = run_wf.get_node('optcom_to_spaces_wf')
+        assert run_wf.get_node('echoes_minimal_wf') is None
+        assert ('outputnode.bold_minimal', 'inputnode.bold_minimal') in _edges(
+            run_wf,
+            'raw_echoes_wf',
+            'optcom_to_spaces_wf',
+        )
+        assert series_wf.get_node('resample_optcom_wf') is None
+        for slug in ('T1w', 'MNI152NLin6Asym_res_2'):
+            for echo in (1, 2, 3):
+                assert series_wf.get_node(f'bold_{slug}_echo{echo}_wf') is not None
+
+            assert series_wf.get_node(f'combine_echoes_{slug}').inputs.weight_volumes == [0, 1, 2]
+
         # The anatomical grid at the resolution of the BOLD reference, as fMRIPrep
-        gen_ref = run_wf.get_node('optcom_to_spaces_wf.resample_optcom_wf.resample_T1w_wf.gen_ref')
+        gen_ref = series_wf.get_node('resample_weights_wf.resample_T1w_wf.gen_ref')
         assert os.path.basename(gen_ref.inputs.fixed_image) == 'sub-01_desc-preproc_T1w.nii.gz'
         assert gen_ref.inputs.keep_native
+        assert 'rebuilt from the raw echoes' in run_wf.__postdesc__
+        assert 'interpolated twice' not in run_wf.__postdesc__
         for output in ('optcom', 'aggrDenoised', 'orthaggrDenoised', 't2star', 's0', 'bold_mask'):
             assert anat_wf.get_node(f'ds_{output}').inputs.space == 'T1w'
             assert run_wf.get_node(f'outputs_MNI152NLin6Asym_res_2_wf.ds_{output}') is not None
@@ -576,6 +594,47 @@ def test_init_single_run_wf_force_resample(tmp_path, templates, monkeypatch):
         assert anat_wf.get_node('ds_nonaggrDenoised') is None
         # No fMRIPrep series is denoised, so its echo combination needs no check
         assert not run_wf.get_node('tedana_wf.inputnode').inputs.warnings
+
+
+@pytest.mark.parametrize('gscontrol', [None, ['gsr']])
+def test_init_single_run_wf_rebuild_from_raw_echoes(tmp_path, templates, monkeypatch, gscontrol):
+    """tedana denoises fMRIPrep's echoes; a space fMRIPrep didn't write is rebuilt from raw."""
+    with mock_config():
+        _raw_without_preprocessed_echoes(tmp_path, keep_echoes=True)
+        _set_output_spaces('T1w MNI152NLin2009cAsym:res-2')
+        monkeypatch.setattr(config.workflow, 'gscontrol', gscontrol)
+        run_wf = init_single_run_wf(collect_bold_files('01')[0])
+
+    # tedana takes fMRIPrep's echoes
+    assert run_wf.get_node('raw_echoes_wf') is None
+    series_wf = run_wf.get_node('optcom_to_spaces_wf')
+    if gscontrol:
+        # A rebuilt series would not have tedana's global signal regression
+        assert run_wf.get_node('echoes_minimal_wf') is None
+        assert series_wf.get_node('resample_optcom_wf') is not None
+        assert 'interpolated twice' in run_wf.__postdesc__
+        return
+
+    # The raw echoes are only prepared, and resampled to the space fMRIPrep didn't write
+    minimal_wf = run_wf.get_node('echoes_minimal_wf')
+    for echo in (1, 2, 3):
+        assert minimal_wf.get_node(f'bold_minimal_echo{echo}_wf') is not None
+        echo_wf = series_wf.get_node(f'bold_MNI152NLin2009cAsym_res_2_echo{echo}_wf')
+        assert echo_wf is not None
+
+    assert series_wf.get_node('bold_T1w_echo1_wf') is None
+    assert series_wf.get_node('resample_optcom_wf') is None
+    assert _edges(run_wf, 'tedana_wf', 'optcom_to_spaces_wf') == [
+        ('outputnode.t2star', 'inputnode.t2star'),
+        ('outputnode.adaptive_mask', 'inputnode.adaptive_mask'),
+    ]
+    assert series_wf.get_node('echo_weights').inputs.echo_times == [0.015, 0.03, 0.045]
+    resample = series_wf.get_node('resample_weights_wf.resample_MNI152NLin2009cAsym_res_2_wf')
+    assert resample.get_node('resample').inputs.order == 1
+    assert _edges(series_wf, 'combine_echoes_MNI152NLin2009cAsym_res_2', 'outputnode') == [
+        ('out_file', 'MNI152NLin2009cAsym_res_2'),
+    ]
+    assert 'rebuilt from the raw echoes' in run_wf.__postdesc__
 
 
 def test_init_single_run_wf_force_resample_derivatives_only(monkeypatch):

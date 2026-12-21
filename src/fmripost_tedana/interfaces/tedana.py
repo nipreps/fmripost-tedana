@@ -436,6 +436,68 @@ class CopyTedanaReport(SimpleInterface):
 DENOISING_METHODS = ('aggr', 'nonaggr', 'orthaggr')
 
 
+class _TedanaEchoWeightsInputSpec(BaseInterfaceInputSpec):
+    t2star = File(exists=True, mandatory=True, desc="tedana's T2* map")
+    adaptive_mask = File(exists=True, mandatory=True, desc="tedana's adaptive mask")
+    echo_times = traits.List(traits.Float, mandatory=True, minlen=2, desc='Echo times')
+
+
+class _TedanaEchoWeightsOutputSpec(TraitedSpec):
+    out_file = File(exists=True, desc='The weight of each echo, one volume per echo')
+
+
+class TedanaEchoWeights(SimpleInterface):
+    """Write the weights tedana combines the echoes with.
+
+    The weights (see :func:`fmripost_tedana.utils.combine.optcom_weights`) are a 4D image
+    on the grid of the T2* map, with one volume per echo in echo order, which sum to 1 in
+    each voxel with signal, as tedana writes them (``desc-optcomWeights_statmap.nii.gz``).
+    """
+
+    input_spec = _TedanaEchoWeightsInputSpec
+    output_spec = _TedanaEchoWeightsOutputSpec
+
+    def _run_interface(self, runtime):
+        import nibabel as nb
+        import numpy as np
+        from tedana.utils import check_t2s_values, check_te_values
+
+        from fmripost_tedana.utils.combine import optcom_weights
+
+        t2star_img = nb.load(self.inputs.t2star)
+        mask_img = nb.load(self.inputs.adaptive_mask)
+        shape = t2star_img.shape[:3]
+        if mask_img.shape[:3] != shape or not np.allclose(mask_img.affine, t2star_img.affine):
+            raise ValueError(
+                f"tedana's T2* map ({self.inputs.t2star}) and adaptive mask "
+                f'({self.inputs.adaptive_mask}) are not on the same grid.'
+            )
+
+        adaptive_mask = np.asanyarray(mask_img.dataobj).reshape(-1).astype(int)
+        t2star = np.asanyarray(t2star_img.dataobj).reshape(-1).astype(float)
+        weights = np.zeros((adaptive_mask.size, len(self.inputs.echo_times)))
+        good = adaptive_mask > 0
+        if good.any():
+            # As tedana_workflow checks its inputs: units are converted to seconds
+            weights[good] = optcom_weights(
+                check_te_values(list(self.inputs.echo_times)),
+                adaptive_mask[good],
+                check_t2s_values(t2star[good]),
+            )
+
+        out_img = nb.Nifti1Image(
+            weights.reshape((*shape, -1)).astype('float32'),
+            t2star_img.affine,
+        )
+        out_img.header.set_data_dtype('float32')
+        self._results['out_file'] = os.path.join(
+            runtime.cwd,
+            'desc-optcomWeights_statmap.nii.gz',
+        )
+        out_img.to_filename(self._results['out_file'])
+        return runtime
+
+
 class _TedanaDenoiseInputSpec(BaseInterfaceInputSpec):
     method = traits.Enum(*DENOISING_METHODS, mandatory=True, desc='Denoising method')
     bold_file = File(

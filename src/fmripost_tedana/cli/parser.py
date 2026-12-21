@@ -405,8 +405,10 @@ def _build_parser(**kwargs):
             "outputs are written by default. In every other space, fMRIPrep's "
             'preprocessed (optimally combined) BOLD series in that space is denoised with '
             "tedana's ICA components, as in fMRIPost-AROMA; where fMRIPrep wrote no series "
-            "(or with --force resample), tedana's own series is resampled (or sampled onto "
-            "the surface) from the BOLD reference instead. tedana's T2* and S0 maps are "
+            "(or with --force resample), tedana's own series is generated instead: rebuilt "
+            "from the raw echoes with tedana's echo-combination weights when the raw "
+            'dataset is given, or else resampled from the BOLD reference (and sampled onto '
+            "surfaces from the anatomical space). tedana's T2* and S0 maps are "
             'resampled from the BOLD reference to every space. '
             'An empty --output-spaces writes outputs in no space. '
             'For details, see https://fmriprep.readthedocs.io/en/'
@@ -425,7 +427,8 @@ def _build_parser(**kwargs):
             "grayordinates (default: 91k): fMRIPrep's CIFTI dense time series is denoised "
             "with tedana's ICA components, with each method of --denoising-method, or, "
             "where fMRIPrep wrote none (or with --force resample), tedana's series is "
-            "sampled from the BOLD reference as fMRIPrep samples its own. tedana's T2* and "
+            'generated as for --output-spaces and sampled as fMRIPrep samples its own. '
+            "tedana's T2* and "
             'S0 maps are written as CIFTI dense scalar files. '
             "fMRIPrep's surfaces and their registration to fsLR must be in its derivatives."
         ),
