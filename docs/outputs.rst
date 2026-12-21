@@ -199,6 +199,10 @@ interpolation.
 On a surface, the series is sampled, as *fMRIPrep* samples its own, from the series
 in the anatomical space; a CIFTI file is made from the series sampled onto
 fsLR and the series in MNI152NLin6Asym.
+*fMRIPrep*'s good-voxels mask is used if it wrote one (with ``--project-goodvoxels``),
+unless ``--ignore goodvoxels`` is given; it is never computed.
+This does not change the series *fMRIPrep* wrote, but it applies to *tedana*'s maps in
+every space.
 With ``--force resample``, the echoes are also generated from the raw data, so that
 all outputs come from one resampling pipeline: the raw dataset must be given, with
 *fMRIPrep*'s derivatives in ``--derivatives``.

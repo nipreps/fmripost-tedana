@@ -335,6 +335,7 @@ def init_single_run_wf(bold_file):
         output_spaces,
         cifti_density=cifti_density,
         force_resample=force_resample,
+        ignore_goodvoxels='goodvoxels' in (config.workflow.ignore or ()),
     )
 
     if config.workflow.dummy_scans is not None:

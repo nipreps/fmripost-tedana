@@ -848,3 +848,59 @@ def test_init_single_run_wf_collected_cifti(surface_plans, monkeypatch):
     assert ds_denoised.inputs.density == '91k'
     assert ds_denoised.inputs.compress is not True
     assert "In fsLR (den-91k), *fMRIPrep*'s preprocessed BOLD series" in run_wf.__postdesc__
+
+
+@pytest.mark.parametrize('ignore', [[], ['goodvoxels']])
+def test_ignore_goodvoxels(monkeypatch, ignore):
+    """--ignore goodvoxels reaches the plan of the output spaces."""
+    from fmripost.utils import planning
+
+    plan_run = planning.plan_run
+    ignored = []
+
+    def _plan_run(*args, **kwargs):
+        ignored.append(kwargs['ignore_goodvoxels'])
+        return plan_run(*args, **kwargs)
+
+    monkeypatch.setattr(planning, 'plan_run', _plan_run)
+    with mock_config():
+        monkeypatch.setattr(config.workflow, 'ignore', ignore)
+        init_single_run_wf(collect_bold_files('01')[0])
+
+    assert ignored == [bool(ignore)]
+
+
+@pytest.mark.parametrize('force_resample', [False, True])
+def test_ignore_goodvoxels_collected(monkeypatch, force_resample):
+    """--ignore goodvoxels warns that it can't change the series fMRIPrep wrote."""
+    from types import SimpleNamespace
+
+    from fmripost.utils import planning
+    from fmripost.utils.planning import RunPlan, SpacePlan
+
+    from fmripost_tedana.workflows.outputs import plan_outputs
+
+    plans = (
+        SpacePlan('func', {}, 'generate', 'func'),
+        SpacePlan('T1w', {}, 'generate', 'anat'),
+        SpacePlan('fsnative', {}, 'generate', 'surface', depends_on=('T1w',)),
+        SpacePlan('fsLR', {'den': '91k'}, 'generate', 'cifti'),
+    )
+    run_plan = RunPlan(spaces=plans, processing_key='func')
+    monkeypatch.setattr(planning, 'plan_run', lambda *args, **kwargs: run_plan)
+    warnings = []
+    monkeypatch.setattr(config.loggers.workflow, 'warning', warnings.append)
+    run_inputs = SimpleNamespace(
+        preproc={
+            'T1w': {'bold': 'T1w_bold.nii.gz', 'mask': 'T1w_mask.nii.gz'},
+            'fsnative': {'bold': {'L': 'L.func.gii', 'R': 'R.func.gii'}},
+        },
+        cifti='bold.dtseries.nii',
+    )
+    plan_outputs(run_inputs, [], force_resample=force_resample, ignore_goodvoxels=True)
+    if force_resample:
+        assert not warnings
+    else:
+        [warning] = warnings
+        assert '--ignore goodvoxels has no effect' in warning
+        assert '(fsnative, fsLR:den-91k)' in warning
