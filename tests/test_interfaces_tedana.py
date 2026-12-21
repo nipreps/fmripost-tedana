@@ -658,6 +658,8 @@ def test_echo_weights_match_tedana(tmp_path):
         adaptive_mask=str(tmp_path / 'mask.nii.gz'),
         echo_times=echo_times,
     ).run(cwd=str(tmp_path))
+    # Named as tedana names it
+    assert Path(result.outputs.out_file).name == 'desc-optcomWeights_statmap.nii.gz'
     weights = nb.load(result.outputs.out_file)
     assert weights.shape == (*shape, n_echoes)
     sums = weights.get_fdata().sum(-1)
@@ -688,3 +690,39 @@ def test_echo_weights_match_tedana(tmp_path):
             adaptive_mask=str(tmp_path / 'bad.nii.gz'),
             echo_times=echo_times,
         ).run(cwd=str(tmp_path))
+
+
+def test_optcom_weights_match_tedana():
+    """The ported weights are the ones tedana combines the echoes with."""
+    import inspect
+
+    import numpy as np
+    import pytest
+    from tedana.combine import make_optcom
+
+    from fmripost_tedana.utils.combine import optcom_weights
+
+    rng = np.random.default_rng(0)
+    echo_times = np.array([0.012, 0.028, 0.044, 0.060])
+    n_echoes = len(echo_times)
+    adaptive_mask = np.tile(np.arange(n_echoes + 1), 20)
+    t2star = rng.uniform(0.005, 0.1, size=adaptive_mask.size)
+    data = rng.normal(100, 10, size=(adaptive_mask.size, n_echoes, 6))
+    weights = optcom_weights(echo_times, adaptive_mask, t2star)
+
+    combined = make_optcom(data, echo_times, adaptive_mask, t2s=t2star)
+    np.testing.assert_allclose(np.einsum('me,met->mt', weights, data), combined, rtol=1e-12)
+    # Releases of tedana after 26.1.0 return the weights
+    if 'return_weights' in inspect.signature(make_optcom).parameters:
+        _, expected = make_optcom(
+            data,
+            echo_times,
+            adaptive_mask,
+            t2s=t2star,
+            return_weights=True,
+        )
+        np.testing.assert_array_equal(weights, expected)
+
+    # As in tedana, weights that can't be normalized are an error
+    with pytest.raises(ZeroDivisionError, match='sum to zero'):
+        optcom_weights(echo_times, np.array([4]), np.array([1e-6]))
