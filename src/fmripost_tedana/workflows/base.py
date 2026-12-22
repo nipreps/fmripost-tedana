@@ -291,6 +291,7 @@ def init_single_run_wf(bold_file):
 
     from fmripost_tedana.utils.bids import fmriprep_combination_warnings, get_echo_times
     from fmripost_tedana.utils.processing import PROCESSING_SPACE, REQUIRED_REFERENCES
+    from fmripost_tedana.workflows import outputs
     from fmripost_tedana.workflows.echoes import init_raw_echoes_wf, select_echoes
     from fmripost_tedana.workflows.outputs import plan_outputs
     from fmripost_tedana.workflows.runs import (
@@ -441,10 +442,11 @@ def init_single_run_wf(bold_file):
             warn_or_raise(f'{run_name}: {warning}.')
             run_warnings.append(warning)
 
-    # The output spaces fMRIPrep wrote none in are rebuilt from the raw echoes when they
-    # are available, as tedana combines them, rather than resampling tedana's series
+    # tedana's series is resampled to the output spaces fMRIPrep wrote none in, as
+    # fMRIPrep resamples a multi-echo series. With REBUILD_FROM_RAW_ECHOES, they are
+    # rebuilt from the raw echoes instead, when they are available.
     raw_echoes, minimal = None, None
-    if output_plan.generated:
+    if output_plan.generated and outputs.REBUILD_FROM_RAW_ECHOES:
         raw_echoes, minimal = _raw_echoes_for_outputs(
             workflow,
             bold_file,
@@ -505,7 +507,8 @@ def _raw_echoes_for_outputs(
     when the raw dataset is given and fMRIPrep wrote what resampling them needs. Without
     them, or with tedana's global
     signal regression (``--gscontrol gsr``), which a rebuilt series would not have,
-    tedana's combined series is resampled instead.
+    tedana's combined series is resampled instead. Only called with
+    :data:`~fmripost_tedana.workflows.outputs.REBUILD_FROM_RAW_ECHOES`.
 
     Returns
     -------
@@ -813,8 +816,9 @@ def _outputs_desc(output_plan, has_s0=True, from_echoes=False) -> str:
             if from_echoes
             else (
                 'resampled from the BOLD reference with cubic B-spline interpolation, '
-                f'{transforms} (so it was interpolated twice: by *fMRIPrep*, or when the '
-                'echoes were generated, and again into the output space)'
+                f'{transforms}, as *fMRIPrep* resamples multi-echo series (so it was '
+                'interpolated twice: by *fMRIPrep*, or when the echoes were generated, '
+                'and again into the output space)'
             )
         )
         desc += (

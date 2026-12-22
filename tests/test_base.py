@@ -587,6 +587,43 @@ def test_init_single_run_wf_error_on_warnings(monkeypatch):
         assert run_wf.get_node('outputs_T1w_wf.ds_s0') is not None
 
 
+@pytest.fixture
+def rebuild_from_raw_echoes(monkeypatch):
+    """Rebuild generated volumes from the raw echoes, which is turned off by default."""
+    from fmripost_tedana.workflows import outputs
+
+    monkeypatch.setattr(outputs, 'REBUILD_FROM_RAW_ECHOES', True)
+
+
+def test_init_single_run_wf_resamples_optcom(tmp_path, templates, monkeypatch):
+    """tedana's combined series is resampled from the BOLD reference, as fMRIPrep's is."""
+    with mock_config():
+        _raw_without_preprocessed_echoes(tmp_path, keep_echoes=True)
+        _set_output_spaces('T1w MNI152NLin6Asym:res-2')
+        monkeypatch.setattr(config.workflow, 'force', ['resample'])
+        run_wf = init_single_run_wf(collect_bold_files('01')[0])
+
+    # The raw echoes are resampled to the BOLD reference only, for tedana
+    assert run_wf.get_node('raw_echoes_wf') is not None
+    assert run_wf.get_node('echoes_minimal_wf') is None
+    assert _edges(run_wf, 'raw_echoes_wf', 'optcom_to_spaces_wf') == []
+    assert _edges(run_wf, 'tedana_wf', 'optcom_to_spaces_wf') == [
+        ('outputnode.optcom', 'inputnode.optcom'),
+    ]
+    series_wf = run_wf.get_node('optcom_to_spaces_wf')
+    assert series_wf.get_node('echo_weights') is None
+    for slug in ('T1w', 'MNI152NLin6Asym_res_2'):
+        resample_wf = series_wf.get_node(f'resample_optcom_wf.resample_{slug}_wf')
+        assert resample_wf.get_node('resample').inputs.order == 3
+        assert series_wf.get_node(f'bold_{slug}_echo1_wf') is None
+        assert series_wf.get_node(f'combine_echoes_{slug}') is None
+
+    assert 'as *fMRIPrep* resamples multi-echo series' in run_wf.__postdesc__
+    assert 'interpolated twice' in run_wf.__postdesc__
+    assert 'rebuilt from the raw echoes' not in run_wf.__postdesc__
+
+
+@pytest.mark.usefixtures('rebuild_from_raw_echoes')
 def test_init_single_run_wf_force_resample(tmp_path, templates, monkeypatch):
     """With --force resample, every output comes from tedana's, from the raw echoes."""
     with mock_config():
@@ -631,6 +668,7 @@ def test_init_single_run_wf_force_resample(tmp_path, templates, monkeypatch):
         assert not run_wf.get_node('tedana_wf.inputnode').inputs.warnings
 
 
+@pytest.mark.usefixtures('rebuild_from_raw_echoes')
 @pytest.mark.parametrize('gscontrol', [None, ['gsr']])
 def test_init_single_run_wf_rebuild_from_raw_echoes(tmp_path, templates, monkeypatch, gscontrol):
     """tedana denoises fMRIPrep's echoes; a space fMRIPrep didn't write is rebuilt from raw."""
@@ -672,6 +710,21 @@ def test_init_single_run_wf_rebuild_from_raw_echoes(tmp_path, templates, monkeyp
     assert 'rebuilt from the raw echoes' in run_wf.__postdesc__
 
 
+@pytest.mark.usefixtures('rebuild_from_raw_echoes')
+def test_init_single_run_wf_rebuild_without_raw_echoes(templates):
+    """Without the raw echoes, a space cannot be rebuilt: tedana's series is resampled."""
+    with mock_config():
+        _set_output_spaces('MNI152NLin2009cAsym:res-2')
+        run_wf = init_single_run_wf(collect_bold_files('01')[0])
+
+    assert run_wf.get_node('echoes_minimal_wf') is None
+    series_wf = run_wf.get_node('optcom_to_spaces_wf')
+    assert series_wf.get_node('resample_optcom_wf') is not None
+    assert series_wf.get_node('echo_weights') is None
+    assert 'interpolated twice' in run_wf.__postdesc__
+
+
+@pytest.mark.usefixtures('rebuild_from_raw_echoes')
 def test_init_single_run_wf_rebuild_drops_dummy_scans(tmp_path, templates, monkeypatch):
     """A series rebuilt from the raw echoes has the volumes of tedana's own series."""
     with mock_config():
