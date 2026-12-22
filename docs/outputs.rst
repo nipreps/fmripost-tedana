@@ -181,18 +181,14 @@ These checks are only made when a denoised series is written.
 With ``--force resample``, and in the output spaces in which *fMRIPrep*'s preprocessed
 series is not found, *tedana*'s optimally combined series is instead generated,
 and denoised in the output space.
-When the raw dataset is given (with *fMRIPrep*'s derivatives in ``--derivatives``),
-the series is rebuilt from the raw echoes in each volume, as *tedana* combines them:
-each echo is resampled to the volume in a single step with *nipost*, with *fMRIPrep*'s
-head-motion and susceptibility distortion corrections, its coregistration transforms
-and, for template spaces, its spatial normalization transforms, and the echoes are combined
-there with *tedana*'s echo-combination weights.
-The weights are computed from *tedana*'s T2* map and adaptive mask, as *tedana* weights
-the echoes, resampled to the volume with linear interpolation, and renormalized to sum
-to 1 in each voxel. The series is thus interpolated once.
-Without the raw echoes, or with ``--gscontrol gsr`` (whose global signal regression a
-rebuilt series would not have), *tedana*'s optimally combined series in the BOLD reference
-is resampled instead, with cubic B-spline interpolation, so it is interpolated twice.
+*tedana*'s optimally combined series in the BOLD reference is resampled to the volume
+with *nipost*, with cubic B-spline interpolation, *fMRIPrep*'s coregistration transforms
+and, for template spaces, its spatial normalization transforms, as *fMRIPrep* resamples
+a multi-echo series. The series is thus interpolated twice: into the BOLD reference
+(by *fMRIPrep*, or when the raw echoes are generated there), and into the output space.
+The echoes are not combined in the output space: a series combined there with resampled
+echo-combination weights differs from *tedana*'s where the weights change from voxel to
+voxel, at the edge of the brain and where *tedana* drops late echoes.
 In the anatomical space and in templates without a resolution, the series keeps the
 resolution of the BOLD data, and the brain mask is resampled with nearest-neighbor
 interpolation.

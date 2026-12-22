@@ -33,15 +33,18 @@ of its (and TemplateFlow's) anatomical transforms. In each output space, either
   volume, the GIFTI series of a surface space, or the CIFTI dense time series; or
 - with ``--force resample``, or where fMRIPrep wrote no series, tedana's own optimally
   combined series (and fMRIPrep's brain mask) is *generated* in that space, and denoised
-  there. In a volume, it is rebuilt from the raw echoes, each resampled in one step with
-  *nipost* and combined with tedana's echo-combination weights, or, without the raw
-  echoes, resampled from the BOLD reference in one step. A surface is sampled from the
+  there. In a volume, it is resampled from the BOLD reference, where tedana combined
+  the echoes, as fMRIPrep resamples a multi-echo series; its data are then interpolated
+  twice. (Rebuilding it from the raw echoes instead, each resampled to the volume in one
+  step and combined there with tedana's echo-combination weights, is turned off: see
+  :data:`REBUILD_FROM_RAW_ECHOES`.) A surface is sampled from the
   series in the anatomical reference, and the CIFTI file from it and the series in
   MNI152NLin6Asym, as fMRIPrep samples its own (:mod:`fmripost.workflows.surfaces`).
 
 tedana's T2* and S0 maps are written in every output space, generated from the BOLD
 reference (:func:`fmripost.workflows.maps.init_map_to_spaces_wf`).
 
+.. autodata:: REBUILD_FROM_RAW_ECHOES
 .. autofunction:: plan_outputs
 .. autoclass:: OutputPlan
 .. autoclass:: RawEchoes
@@ -67,6 +70,15 @@ if TYPE_CHECKING:
 
 #: The brain mask written in each output space, named as fMRIPrep names its own
 BOLD_MASK_ENTITIES = {'desc': 'brain', 'suffix': 'mask', 'compress': True}
+
+#: Whether a generated volume is rebuilt from the raw echoes (each resampled to the volume
+#: in one step, and combined there with tedana's weights, resampled to it) when they are
+#: available, rather than resampled from tedana's combined series in the BOLD reference.
+#: Off: a series combined in an output space differs from the one tedana combined in the
+#: BOLD reference where the weights change from voxel to voxel (the edge of the brain,
+#: and where the adaptive mask drops echoes), so the series is resampled, as fMRIPrep
+#: resamples a multi-echo series, until the weights can be made to resample well.
+REBUILD_FROM_RAW_ECHOES = False
 
 #: Interpolation order and data type of each image resampled from the BOLD reference
 RESAMPLED_IMAGES = {
@@ -306,16 +318,19 @@ def init_series_to_spaces_wf(
 ):
     """Generate tedana's optimally combined series in the output spaces fMRIPrep didn't.
 
-    With the raw echoes (``raw_echoes``), each volume is made as tedana makes its
+    By default (without ``raw_echoes``), tedana's combined series is resampled from the
+    BOLD reference in one step, with cubic B-splines, as fMRIPrep resamples a multi-echo
+    series, so it is interpolated twice.
+
+    With the raw echoes (``raw_echoes``, which :data:`REBUILD_FROM_RAW_ECHOES` turns
+    off), each volume is made as tedana makes its
     combined series, without resampling that series: each raw echo is resampled to the
     volume in one step, as fMRIPrep resamples a series
     (:func:`~fmripost.workflows.resampling.init_bold_resample_wf`), and the echoes are
     combined there with tedana's echo-combination weights
     (:class:`~fmripost_tedana.interfaces.tedana.TedanaEchoWeights`, from its T2* map and
     adaptive mask), resampled to the volume with linear interpolation. The
-    non-steady-state volumes, which tedana removed, are removed afterwards. Without them,
-    tedana's combined series is resampled from the BOLD reference in one step, with cubic
-    B-splines, so it is interpolated twice.
+    non-steady-state volumes, which tedana removed, are removed afterwards.
 
     fMRIPrep's brain mask is resampled with nearest neighbors
     (:func:`~fmripost.workflows.maps.init_map_to_spaces_wf`). A surface is sampled from

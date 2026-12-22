@@ -132,18 +132,19 @@ as in *fMRIPost-AROMA* (see :ref:`outputs`).
 
 With ``--force resample``, or where *fMRIPrep*'s series is not found,
 *tedana*'s optimally combined BOLD series is generated in the output space, and denoised.
-With the raw dataset, it is rebuilt from the raw echoes, so it is interpolated once: each
-echo is resampled to the volume with *nipost*, in a single step that combines *fMRIPrep*'s
-head-motion and susceptibility distortion corrections, its coregistration transforms and,
-for template spaces, its spatial normalization transforms
-(:py:func:`~fmripost_tedana.workflows.outputs.init_series_to_spaces_wf`), and the echoes are
-combined there with the weights *tedana* combines them with in the BOLD reference
-(:py:class:`~fmripost_tedana.interfaces.tedana.TedanaEchoWeights`, from its T2* map and
-adaptive mask), resampled with linear interpolation.
-Without the raw echoes, or with ``--gscontrol gsr``, *tedana*'s combined series is
+As *fMRIPrep* resamples a multi-echo series, *tedana*'s combined series is
 resampled from the BOLD reference (with cubic B-spline interpolation) with the
 coregistration and normalization transforms only, as it is already corrected for head
-motion and susceptibility distortions there.
+motion and susceptibility distortions there
+(:py:func:`~fmripost_tedana.workflows.outputs.init_series_to_spaces_wf`).
+It is thus interpolated twice.
+The workflow can instead rebuild the series from the raw echoes, each resampled to the
+volume in a single step and combined there with *tedana*'s echo-combination weights
+(:py:class:`~fmripost_tedana.interfaces.tedana.TedanaEchoWeights`), resampled with linear
+interpolation. This is turned off
+(:py:data:`~fmripost_tedana.workflows.outputs.REBUILD_FROM_RAW_ECHOES`), as the series
+combined in an output space differs from the one *tedana* combined where the weights
+change from voxel to voxel.
 The brain mask is resampled with nearest-neighbor interpolation.
 On surfaces and CIFTI grayordinates, the series is sampled as *fMRIPrep* samples its own,
 from the series in the anatomical space (and, for CIFTI, in MNI152NLin6Asym),
