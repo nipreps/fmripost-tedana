@@ -711,6 +711,20 @@ def test_init_single_run_wf_rebuild_from_raw_echoes(tmp_path, templates, monkeyp
 
 
 @pytest.mark.usefixtures('rebuild_from_raw_echoes')
+def test_init_single_run_wf_rebuild_without_raw_echoes(templates):
+    """Without the raw echoes, a space cannot be rebuilt: tedana's series is resampled."""
+    with mock_config():
+        _set_output_spaces('MNI152NLin2009cAsym:res-2')
+        run_wf = init_single_run_wf(collect_bold_files('01')[0])
+
+    assert run_wf.get_node('echoes_minimal_wf') is None
+    series_wf = run_wf.get_node('optcom_to_spaces_wf')
+    assert series_wf.get_node('resample_optcom_wf') is not None
+    assert series_wf.get_node('echo_weights') is None
+    assert 'interpolated twice' in run_wf.__postdesc__
+
+
+@pytest.mark.usefixtures('rebuild_from_raw_echoes')
 def test_init_single_run_wf_rebuild_drops_dummy_scans(tmp_path, templates, monkeypatch):
     """A series rebuilt from the raw echoes has the volumes of tedana's own series."""
     with mock_config():
