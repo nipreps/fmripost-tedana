@@ -603,3 +603,16 @@ def test_raw_derivatives_validation_no_t1w(tmp_path, restore_config, monkeypatch
     _config_parse(tmp_path, '-d', f'fmriprep={fmriprep_dir}')
     assert len(validator_configs) == 1
     assert not validator_configs[0].get('error')
+
+
+def test_session_label(tmp_path):
+    """Sessions are given with or without their prefix."""
+    assert _parse(tmp_path).session_label is None
+    opts = _parse(tmp_path, '--session-label', 'ses-pre', 'post')
+    assert opts.session_label == ['pre', 'post']
+
+
+def test_no_echo_idx(tmp_path):
+    """tedana needs every echo, so there is no --echo-idx."""
+    with pytest.raises(SystemExit):
+        _parse(tmp_path, '--echo-idx', '2')

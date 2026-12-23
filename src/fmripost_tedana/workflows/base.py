@@ -156,9 +156,11 @@ It is released under the
     # Make sure we always go through these two checks
     if not bold_files:
         task_id = config.execution.task_id
+        sessions = config.execution.session_label
         raise RuntimeError(
-            f'No multi-echo BOLD images found for participant {subject_id} and '
-            f'task {task_id if task_id else "<all>"}. '
+            f'No multi-echo BOLD images found for participant {subject_id}, '
+            f'session {", ".join(sessions) if sessions else "<all>"}, '
+            f'and task {task_id if task_id else "<all>"}. '
             'fMRIPost-tedana requires multi-echo BOLD images. '
             f'Please check your BIDS filters: {config.execution.bids_filters}.'
         )

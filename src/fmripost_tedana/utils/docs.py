@@ -146,6 +146,7 @@ def mock_config():
     config.execution.bids_dir = _write_skeleton(bids_dir)
     config.execution.derivatives = {}
     config.execution.bids_filters = None
+    config.execution.session_label = None
     config.execution.task_id = None
     # Output spaces requested by earlier configurations would be kept by init_spaces
     config.execution.output_spaces = settings.get('execution', {}).get('output_spaces')
