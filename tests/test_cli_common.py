@@ -141,3 +141,16 @@ def test_default_output_spaces(tmp_path, restore_config):
     assert get_output_spaces(config.workflow.spaces) == [
         (space, dict(spec)) for space, spec in DEFAULT_OUTPUT_SPACES
     ]
+
+
+def test_python_m(monkeypatch, capsys):
+    """``python -m fmripost_tedana`` runs the command line."""
+    import runpy
+    import sys
+
+    monkeypatch.setattr(sys, 'argv', ['fmripost_tedana', '--version'])
+    with pytest.raises(SystemExit) as excinfo:
+        runpy.run_module('fmripost_tedana', run_name='__main__')
+
+    assert excinfo.value.code == 0
+    assert 'fMRIPost-tedana v' in capsys.readouterr().out
