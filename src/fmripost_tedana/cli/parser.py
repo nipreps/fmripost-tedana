@@ -160,6 +160,9 @@ def _build_parser(**kwargs):
     def _drop_sub(value):
         return value[4:] if value.startswith('sub-') else value
 
+    def _drop_ses(value):
+        return value.removeprefix('ses-')
+
     def _filter_pybids_none_any(dct):
         """Convert ``null`` and ``"*"`` to PyBIDS ``Query`` values, also inside lists."""
         from bids.layout import Query
@@ -274,6 +277,17 @@ def _build_parser(**kwargs):
         help=(
             'A space delimited list of participant identifiers or a single '
             'identifier (the sub- prefix can be removed)'
+        ),
+    )
+    g_bids.add_argument(
+        '--session-label',
+        '--session_label',
+        action='store',
+        nargs='+',
+        type=_drop_ses,
+        help=(
+            'A space delimited list of session identifiers or a single '
+            'identifier (the ses- prefix can be removed)'
         ),
     )
     g_bids.add_argument(

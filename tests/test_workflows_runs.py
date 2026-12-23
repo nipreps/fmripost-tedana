@@ -16,6 +16,7 @@ def workflow_config(monkeypatch):
     monkeypatch.setattr(config.workflow, 'err_on_warn', False)
     monkeypatch.setattr(config.execution, 'bids_filters', None)
     monkeypatch.setattr(config.execution, 'task_id', None)
+    monkeypatch.setattr(config.execution, 'session_label', None)
     config.loggers.init()
     return config
 
@@ -38,6 +39,11 @@ def test_bold_filters(workflow_config, monkeypatch):
     monkeypatch.setattr(config.execution, 'task_id', 'nback')
     assert bold_filters('01') == {'task': 'nback', 'run': 1, 'subject': '01'}
     assert config.execution.bids_filters == {'task': 'rest', 'run': 1}
+
+
+def test_bold_filters_session_label(workflow_config, monkeypatch):
+    monkeypatch.setattr(config.execution, 'session_label', ['pre', 'post'])
+    assert bold_filters('01') == {'subject': '01', 'session': ['pre', 'post']}
 
 
 def test_settings_are_passed_to_fmripost(workflow_config, monkeypatch, tmp_path):
@@ -72,6 +78,7 @@ def test_settings_are_passed_to_fmripost(workflow_config, monkeypatch, tmp_path)
     monkeypatch.setattr(config.execution, 'layout', layout)
     monkeypatch.setattr(config.execution, 'output_dir', tmp_path / 'out')
     monkeypatch.setattr(config.execution, 'run_uuid', 'uuid')
+    monkeypatch.setattr(config.execution, 'session_label', ['pre'])
     monkeypatch.setattr(config.workflow, 'force', ['resample'])
     monkeypatch.setattr(config.workflow, 'ignore', None)
     monkeypatch.setattr(config.workflow, 'slice_time_ref', 0.25)
@@ -92,6 +99,7 @@ def test_settings_are_passed_to_fmripost(workflow_config, monkeypatch, tmp_path)
             'derivatives': {'fmriprep': tmp_path / 'deriv'},
             'bids_filters': None,
             'task_id': None,
+            'session_label': ['pre'],
         },
     )
 

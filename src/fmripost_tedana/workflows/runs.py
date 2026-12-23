@@ -48,6 +48,7 @@ def bold_filters(subject_id):
         subject_id,
         bids_filters=config.execution.bids_filters,
         task_id=config.execution.task_id,
+        session_label=config.execution.session_label,
     )
 
 
@@ -64,6 +65,7 @@ def collect_bold_files(subject_id):
         derivatives=config.execution.derivatives,
         bids_filters=config.execution.bids_filters,
         task_id=config.execution.task_id,
+        session_label=config.execution.session_label,
     )
 
 

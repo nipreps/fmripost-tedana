@@ -134,6 +134,16 @@ interpolation of the voxels where the fit fails, and its dummy scans excluded:
 These settings default to *fMRIPrep*'s.
 With *fMRIPrep*'s T2* map, there is no S0 map: *fMRIPrep* writes none.
 
+Selecting sessions
+------------------
+
+By default, every BOLD run of the selected participants is processed.
+``--session-label`` restricts them to one or more sessions, as ``--task-id`` does to a task::
+
+    $ fmripost_tedana /data/bids /data/out participant \
+        --session-label pre post
+
+
 .. _prev_derivs:
 
 Reusing precomputed derivatives
