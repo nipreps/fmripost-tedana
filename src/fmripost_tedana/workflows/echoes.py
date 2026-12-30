@@ -39,7 +39,7 @@ resamples the echoes it writes.
 
 from pathlib import Path
 
-from fmripost.utils.planning import SpacePlan
+from fmripost.utils.planning import SpacePlan, required_for_fieldmap
 from nipype.interfaces import utility as niu
 from nipype.pipeline import engine as pe
 
@@ -68,21 +68,29 @@ def missing_for_echoes(run_inputs) -> list[str]:
     ... )
     ['coefficients of fieldmap auto00000', 'boldref-to-fieldmap auto00000 transform']
 
+    A dynamic fieldmap (MEDIC) has neither, and is applied as it is:
+
+    >>> missing_for_echoes(
+    ...     RunInputs(
+    ...         bold_file='bold.nii.gz',
+    ...         entities={},
+    ...         hmc='hmc.txt',
+    ...         bold_mask='mask.nii.gz',
+    ...         boldrefs={'run': 'boldref.nii.gz'},
+    ...         fmap_id='medic',
+    ...         dynamic_fmap=True,
+    ...         fieldmap={'fieldmap': 'fmap.nii.gz'},
+    ...     )
+    ... )
+    []
+
     """
     required = [
         ('head-motion transforms', run_inputs.hmc),
         ('boldref-space brain mask', run_inputs.bold_mask),
         ('coregistration BOLD reference', run_inputs.boldrefs.get('run')),
+        *required_for_fieldmap(run_inputs),
     ]
-    if run_inputs.fmap_id:
-        required += [
-            (
-                f'coefficients of fieldmap {run_inputs.fmap_id}',
-                run_inputs.fieldmap.get('coeffs'),
-            ),
-            (f'boldref-to-fieldmap {run_inputs.fmap_id} transform', run_inputs.run2fmap),
-        ]
-
     return [name for name, value in required if not value]
 
 
@@ -247,6 +255,7 @@ def init_raw_echoes_wf(
             target_shape(target),
             fieldmap=bool(run_inputs.fmap_id),
             jacobian=generation.jacobian,
+            dynamic_fmap=run_inputs.dynamic_fmap,
         )
         bold_resample_wf = init_bold_resample_wf(
             metadata=echo_metadata,
