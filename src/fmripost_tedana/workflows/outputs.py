@@ -586,6 +586,7 @@ def _combine_raw_echoes(
             target_shape(target, run_inputs.boldrefs.get('run')),
             fieldmap=bool(run_inputs.fmap_id),
             jacobian=generation.jacobian,
+            dynamic_fmap=run_inputs.dynamic_fmap,
         )
         merge = pe.Node(niu.Merge(n_echoes), name=f'merge_echoes_{slug}')
         for echo, (select_echo, echo_metadata) in enumerate(
