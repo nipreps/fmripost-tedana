@@ -1047,6 +1047,7 @@ def _tedana_run_inputs(
     from fmripost_tedana.utils.tedana_inputs import (
         PREPROCESSED,
         collect_tedana_inputs,
+        count_mixing_rows,
         load_tedana_inputs,
     )
     from fmripost_tedana.workflows.tedana import tree_uses_external_regressors
@@ -1092,16 +1093,17 @@ def _tedana_run_inputs(
     elif t2star:
         t2star_source = found.t2star_dataset
 
-    # The mixing matrix has a row per volume tedana keeps (after the dummy scans)
+    # The mixing matrix has a row per volume tedana keeps (after the dummy scans), and may
+    # have rows of zeros for the dummy scans, which init_tedana_wf drops
     if found.mixing:
-        with open(found.mixing, encoding='utf-8') as fobj:
-            n_rows = sum(1 for line in fobj if line.strip()) - 1
-
+        n_rows, n_padded = count_mixing_rows(found.mixing)
         n_volumes = nb.load(echo_file).shape[-1] - skip_vols
-        if n_rows != n_volumes:
+        if n_rows - n_padded != n_volumes:
+            padded_desc = f' after its {n_padded} initial rows of zeros' if n_padded else ''
             raise ValueError(
-                f'The ICA mixing matrix {found.mixing} has {n_rows} rows, but {run_name} has '
-                f'{n_volumes} volumes after its {skip_vols} non-steady-state volumes.'
+                f'The ICA mixing matrix {found.mixing} has {n_rows - n_padded} rows'
+                f'{padded_desc}, but {run_name} has {n_volumes} volumes after its '
+                f'{skip_vols} non-steady-state volumes.'
             )
 
     # The decision tree: found with a query, set in the inputs file, or --tree

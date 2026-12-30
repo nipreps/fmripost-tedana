@@ -8,6 +8,8 @@ from fmripost_tedana.utils.tedana_inputs import (
     FileQuery,
     collect_tedana_inputs,
     combine_regressors,
+    count_mixing_rows,
+    drop_padded_rows,
     input_datasets,
     load_tedana_inputs,
     select_columns,
@@ -58,9 +60,9 @@ def aroma_dir(tmp_path):
     return _dataset(
         tmp_path / 'aroma',
         {
-            'sub-01/func/sub-01_task-rest_space-MNI152NLin6Asym_res-2_model-aroma_param-mixing_'
+            'sub-01/func/sub-01_task-rest_model-AROMA_space-MNI152NLin6Asym_res-2_param-mixing_'
             'timeseries.tsv': '1\t2\n0.1\t0.2\n',
-            'sub-01/func/sub-01_task-rest_space-MNI152NLin6Asym_res-2_model-aroma_param-metrics_'
+            'sub-01/func/sub-01_task-rest_model-AROMA_space-MNI152NLin6Asym_res-2_param-metrics_'
             'timeseries.tsv': 'a\n1\n',
         },
     )
@@ -91,7 +93,7 @@ def test_override(tmp_path):
         'tree: meica\n'
         'mixing:\n'
         '  dataset: aroma\n'
-        '  query: {model: aroma, param: mixing, suffix: timeseries, extension: .tsv, res: "2"}\n',
+        '  query: {model: AROMA, param: mixing, suffix: timeseries, extension: .tsv, res: "2"}\n',
     )
     assert inputs.name == 'test'
     assert inputs.t2star is None
@@ -122,7 +124,7 @@ def test_collect(tmp_path, fmriprep_dir, aroma_dir):
         tmp_path,
         'mixing:\n'
         '  dataset: aroma\n'
-        '  query: {space: MNI152NLin6Asym, model: aroma, param: mixing, suffix: timeseries}\n'
+        '  query: {space: MNI152NLin6Asym, model: AROMA, param: mixing, suffix: timeseries}\n'
         'external_regressors:\n'
         '  confounds:\n'
         '    dataset: preprocessed\n'
@@ -138,7 +140,9 @@ def test_collect(tmp_path, fmriprep_dir, aroma_dir):
     # fMRIPrep's T2* map in the BOLD reference, not in a template
     assert found.t2star.endswith('sub-01_task-rest_space-boldref_T2starmap.nii.gz')
     assert found.t2star_dataset == 'preprocessed'
-    assert found.mixing.endswith('_model-aroma_param-mixing_timeseries.tsv')
+    assert found.mixing.endswith(
+        '_model-AROMA_space-MNI152NLin6Asym_res-2_param-mixing_timeseries.tsv'
+    )
     ((confounds, columns),) = found.external_regressors.values()
     assert confounds.endswith('sub-01_task-rest_desc-confounds_timeseries.tsv')
     assert columns == ['^trans_.*$']
@@ -261,3 +265,21 @@ def test_combine_regressors(tmp_path, monkeypatch):
             [None, None],
             ['a', 'd'],
         )
+
+
+@pytest.mark.parametrize('n_padded', [0, 2])
+def test_drop_padded_rows(tmp_path, monkeypatch, n_padded):
+    """The rows of zeros that pad the beginning are dropped, and the others are unchanged."""
+    mixing = tmp_path / 'mixing.tsv'
+    # Zeros in some components or in later rows are not padding
+    rows = ['0.0\t0.12345678901234567', '-1e-3\t0.5', '0.0\t0.0', '0.25\t0.0']
+    mixing.write_text('\n'.join(['1\t2', *['0.0\t0.0'] * n_padded, *rows]) + '\n')
+    assert count_mixing_rows(mixing) == (n_padded + 4, n_padded)
+
+    out_dir = tmp_path / 'out'
+    out_dir.mkdir()
+    monkeypatch.chdir(out_dir)
+    out_file = drop_padded_rows(str(mixing))
+    assert out_file == str(out_dir / 'mixing.tsv')
+    assert (out_dir / 'mixing.tsv').read_text().splitlines() == ['1\t2', *rows]
+    assert count_mixing_rows(mixing) == (n_padded + 4, n_padded)

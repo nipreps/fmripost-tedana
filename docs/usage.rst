@@ -77,7 +77,7 @@ modeled on *XCP-D*'s ``--nuisance-regressors``:
       query:
         space: MNI152NLin6Asym
         res: "2"
-        model: aroma
+        model: AROMA
         param: mixing
         suffix: timeseries
         extension: .tsv
@@ -107,6 +107,9 @@ are not searched for *fMRIPrep*'s derivatives.
 ``mixing``
     An ICA mixing matrix (a TSV with a header row, and a row per volume after the
     non-steady-state volumes), used instead of *tedana*'s PCA and ICA.
+    The non-steady-state volumes may also have rows of zeros, as in *fMRIPost-AROMA*'s
+    mixing matrix, which are dropped.
+    Their number must be the same in both tools (see ``--dummy-scans``).
 ``tree``
     A decision tree: a tree packaged with *tedana*, a JSON file, or a query.
     It cannot be set with ``--tree`` as well.

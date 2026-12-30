@@ -162,6 +162,8 @@ def init_tedana_wf(
         Where ``t2star`` comes from: ``'fmriprep'``, or the name of its dataset.
     mixing : :obj:`str` or None
         ICA mixing matrix, given to tedana instead of running its PCA and ICA.
+        Rows of zeros at its beginning (the non-steady-state volumes, in
+        fMRIPost-AROMA's) are dropped.
     external_regressors : :obj:`dict` or None
         Files of external regressors, as ``{name: (TSV, columns or None)}``, combined into
         one TSV for tedana, when the decision tree uses them
@@ -376,7 +378,15 @@ are in the run's section of this report.
         tedana.inputs.t2smap = t2star
 
     if mixing:
-        tedana.inputs.mixing_file = mixing
+        from fmripost_tedana.utils.tedana_inputs import drop_padded_rows
+
+        # tedana expects no rows for the volumes it removes
+        drop_padding = pe.Node(
+            niu.Function(function=drop_padded_rows, output_names=['out_file']),
+            name='drop_padding',
+        )
+        drop_padding.inputs.mixing_file = mixing
+        workflow.connect([(drop_padding, tedana, [('out_file', 'mixing_file')])])
 
     if external_regressors:
         from fmripost_tedana.utils.tedana_inputs import combine_regressors
