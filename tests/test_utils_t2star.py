@@ -5,19 +5,17 @@ import dataclasses
 import numpy as np
 import pytest
 from fmripost.utils.collect import RunInputs
+from fmripost.utils.groups import group_name_source
 
 from fmripost_tedana.utils.t2star import (
+    GROUP_ENTITIES,
     acquisition_key,
     combine_t2star_maps,
     fill_t2star_map,
-    group_name_source,
     parse_t2star_space,
     plan_t2star_groups,
-    run_labels,
     t2star_agreement,
-    t2star_group_key,
     t2star_spread,
-    t2star_transforms,
 )
 
 
@@ -144,15 +142,20 @@ def test_t2star_spread():
     assert coverage.tolist() == [3, 2, 1]
 
 
-def test_run_labels_same_name():
-    """Without a difference between the names, the runs are labeled with them."""
-    source = 'sub-01_ses-1_task-rest_bold.nii.gz'
-    assert run_labels([source, source]) == ['sub-01_ses-1_task-rest'] * 2
-
-
-def test_group_name_source_subjects():
-    with pytest.raises(ValueError, match='more than one subject'):
-        group_name_source(['sub-01_task-a_bold.nii.gz', 'sub-02_task-a_bold.nii.gz'])
+@pytest.mark.parametrize(
+    ('names', 'expected'),
+    [
+        (['ses-1_task-a_run-1', 'ses-1_task-a_run-2'], 'ses-1/func/sub-01_ses-1_task-a'),
+        (['ses-1_task-a_acq-x', 'ses-2_task-b_acq-x'], 'func/sub-01_acq-x'),
+        # Not named with the run, even if every run has the same one
+        (['ses-1_task-a_run-1', 'ses-2_task-a_run-1'], 'func/sub-01_task-a'),
+    ],
+)
+def test_group_entities(names, expected):
+    """The combined maps are named with the entities that the runs share, but the run."""
+    sources = [f'/data/sub-01/func/sub-01_{name}_bold.nii.gz' for name in names]
+    expected = f'/data/sub-01/{expected}_bold.nii.gz'
+    assert group_name_source(sources, GROUP_ENTITIES) == expected
 
 
 ACQUISITION = acquisition_key([0.015, 0.03, 0.045], [2.0, 2.0, 2.0], 0.05)
@@ -170,7 +173,7 @@ class _Run:
     name_source = bold_file
 
 
-def _run_inputs(root, level='run', session='1', run='1', anat_session=None, templates=()):
+def _run_inputs(root, level='run', session='1', run='1', anat_session=None):
     """RunInputs of a run coregistered at ``level``, with fake file names."""
     func = root / 'sub-01' / f'ses-{session}' / 'func'
     prefix = f'sub-01_ses-{session}_task-rest_run-{run}'
@@ -192,73 +195,7 @@ def _run_inputs(root, level='run', session='1', run='1', anat_session=None, temp
         coreg_chain=chain,
         boldrefs=boldrefs,
         anat={'t1w_preproc': str(root / f'sub-01{anat_label}_desc-preproc_T1w.nii.gz')},
-        anat2std={t: str(root / f'from-T1w_to-{t}_xfm.h5') for t in templates},
-        std2anat={t: str(root / f'from-{t}_to-T1w_xfm.h5') for t in templates},
     )
-
-
-@pytest.mark.parametrize('level', ['session', 'subject'])
-def test_t2star_transforms_shared_reference(tmp_path, level):
-    """Only the run-to-session (or subject) transform is used, inverted on the way back."""
-    run_inputs = _run_inputs(tmp_path, level=level)
-    transforms = t2star_transforms(run_inputs, level)
-    assert transforms.to_space == run_inputs.coreg_chain[:1]
-    assert transforms.to_space_inverse == (False,)
-    assert transforms.from_space == run_inputs.coreg_chain[:1]
-    assert transforms.from_space_inverse == (True,)
-    assert t2star_group_key(run_inputs, level) == run_inputs.boldrefs[level]
-
-
-@pytest.mark.parametrize(
-    ('level', 'space'),
-    [('run', 'session'), ('run', 'subject'), ('session', 'subject'), ('subject', 'session')],
-)
-def test_t2star_transforms_undefined_reference(tmp_path, level, space):
-    """The session and subject spaces need fMRIPrep to have defined them."""
-    with pytest.raises(ValueError, match=f'--bold-coreg-level {space}'):
-        t2star_transforms(_run_inputs(tmp_path, level=level), space)
-
-
-@pytest.mark.parametrize('level', ['run', 'session'])
-def test_t2star_transforms_anat(tmp_path, level):
-    run_inputs = _run_inputs(tmp_path, level=level)
-    chain = run_inputs.coreg_chain
-    transforms = t2star_transforms(run_inputs, 'T1w')
-    assert transforms.to_space == chain
-    assert transforms.from_space == tuple(reversed(chain))
-    assert transforms.from_space_inverse == (True,) * len(chain)
-    assert t2star_group_key(run_inputs, 'T1w') == run_inputs.anat['t1w_preproc']
-
-
-def test_t2star_transforms_template(tmp_path):
-    """fMRIPrep's transform from the template is used, not the inverse of the other one."""
-    template = 'MNI152NLin6Asym'
-    run_inputs = _run_inputs(tmp_path, level='session', templates=[template])
-    chain = run_inputs.coreg_chain
-    transforms = t2star_transforms(run_inputs, template, {'res': '2'})
-    assert transforms.to_space == (*chain, run_inputs.anat2std[template])
-    assert transforms.to_space_inverse == (False, False, False)
-    assert transforms.from_space == (run_inputs.std2anat[template], *reversed(chain))
-    assert transforms.from_space_inverse == (False, True, True)
-    assert t2star_group_key(run_inputs, template, {'res': '2'}) == 'sub-01'
-
-    for missing in ('std2anat', 'anat2std'):
-        with pytest.raises(ValueError, match='missing transform chain'):
-            t2star_transforms(dataclasses.replace(run_inputs, **{missing: {}}), template)
-
-
-@pytest.mark.parametrize('missing', ['coreg_chain', 'boldrefs', 'anat'])
-def test_t2star_transforms_missing(tmp_path, missing):
-    run_inputs = _run_inputs(tmp_path)
-    empty = type(getattr(run_inputs, missing))()
-    with pytest.raises(ValueError, match=r'Cannot combine the T2\* map'):
-        t2star_transforms(dataclasses.replace(run_inputs, **{missing: empty}), 'anat')
-
-
-def test_t2star_group_key_no_anat(tmp_path):
-    run_inputs = dataclasses.replace(_run_inputs(tmp_path), anat={})
-    with pytest.raises(ValueError, match='no anatomical reference'):
-        t2star_group_key(run_inputs, 'T1w')
 
 
 def test_plan_t2star_groups(tmp_path):

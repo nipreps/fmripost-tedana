@@ -130,7 +130,7 @@ def init_combine_t2star_wf(*, group, space: str, spec: dict, method: str, name: 
 
     Parameters
     ----------
-    group : :class:`~fmripost_tedana.utils.t2star.T2StarGroup`
+    group : :class:`~fmripost.utils.groups.RunGroup`
         The runs and their transforms.
     space, spec
         The T2* space (``--t2star-space``).
@@ -153,6 +153,7 @@ def init_combine_t2star_wf(*, group, space: str, spec: dict, method: str, name: 
 
     """
     from fmripost.interfaces.nipost import NiPostResampleImage
+    from fmripost.utils.groups import group_name_source, run_labels, shared_space_entities
     from niworkflows.engine.workflows import LiterateWorkflow as Workflow
     from niworkflows.interfaces.nibabel import GenerateSamplingReference
 
@@ -165,11 +166,7 @@ def init_combine_t2star_wf(*, group, space: str, spec: dict, method: str, name: 
         T2StarSimilarityRPT,
         T2StarSpread,
     )
-    from fmripost_tedana.utils.t2star import (
-        group_name_source,
-        run_labels,
-        t2star_space_entities,
-    )
+    from fmripost_tedana.utils.t2star import GROUP_ENTITIES
     from fmripost_tedana.workflows.runs import clean_datasinks
 
     n_runs = len(group.runs)
@@ -278,8 +275,8 @@ def init_combine_t2star_wf(*, group, space: str, spec: dict, method: str, name: 
         ])  # fmt:skip
 
     # The combined map, in the T2* space
-    name_source = group_name_source([run.name_source for run in group.runs])
-    entities = t2star_space_entities(space, spec)
+    name_source = group_name_source([run.name_source for run in group.runs], GROUP_ENTITIES)
+    entities = shared_space_entities(space, spec)
     merge_sources = pe.Node(niu.Merge(n_runs), name='merge_sources', run_without_submitting=True)
     sources = pe.Node(
         niu.Function(function=_add_sources, output_names=['metadata']),
@@ -414,12 +411,12 @@ def describe_t2star_combination(method: str, space: str, spec: dict) -> str:
     True
 
     """
-    from fmripost_tedana.utils.t2star import SHARED_BOLD_REFERENCES, t2star_space_entities
+    from fmripost.utils.groups import SHARED_BOLD_REFERENCES, shared_space_entities
 
     if space in SHARED_BOLD_REFERENCES:
         where = f'the {space}-level BOLD reference of *fMRIPrep* (`--bold-coreg-level {space}`)'
     else:
-        entities = t2star_space_entities(space, spec)
+        entities = shared_space_entities(space, spec)
         where = ', '.join(f'{key}-{value}' for key, value in entities.items())
 
     weighted = ''

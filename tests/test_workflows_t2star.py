@@ -7,11 +7,11 @@ import shutil
 import nibabel as nb
 import numpy as np
 import pytest
+from fmripost.utils.groups import RunGroup, SharedSpaceTransforms
 from fmripost.workflows.resampling import TargetGrid
 
 from fmripost_tedana import config
 from fmripost_tedana.utils.docs import mock_config
-from fmripost_tedana.utils.t2star import T2StarGroup, T2StarTransforms
 
 
 @dataclasses.dataclass(frozen=True)
@@ -62,8 +62,8 @@ def test_combine_t2star_wf(tmp_path, method):
             'FixedParameters: 0 0 0\n'
         ),
     )
-    identity = T2StarTransforms((str(coreg),), (False,), (str(coreg),), (True,))
-    group = T2StarGroup(
+    identity = SharedSpaceTransforms((str(coreg),), (False,), (str(coreg),), (True,))
+    group = RunGroup(
         key=reference,
         runs=tuple(
             _Run(
@@ -136,7 +136,7 @@ def test_combine_t2star_wf_native_grid(tmp_path):
         files[name] = str(tmp_path / name)
 
     coreg, to_std, from_std = files.values()
-    transforms = T2StarTransforms(
+    transforms = SharedSpaceTransforms(
         to_space=(coreg, to_std),
         to_space_inverse=(False, False),
         from_space=(from_std, coreg),
@@ -147,7 +147,7 @@ def test_combine_t2star_wf_native_grid(tmp_path):
         _Run(name_source=f'/data/sub-01/func/sub-01_task-{task}_bold.nii.gz', n_volumes=10)
         for task in 'ab'
     )
-    group = T2StarGroup(
+    group = RunGroup(
         key='sub-01',
         runs=runs,
         transforms=(transforms, transforms),
