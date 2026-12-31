@@ -150,6 +150,7 @@ def fmriprep_combination_warnings(
     fittype: str | None,
     combmode: str,
     gscontrol: list[str] | None = None,
+    combined_t2star: bool = False,
 ) -> list[str]:
     """Compare fMRIPrep's T2* fit and echo combination with tedana's.
 
@@ -167,6 +168,9 @@ def fmriprep_combination_warnings(
     fittype, combmode, gscontrol
         tedana's settings. ``fittype`` is ``None`` when tedana used fMRIPrep's T2* map,
         so that it combined the echoes as fMRIPrep did.
+    combined_t2star
+        Whether tedana combined the echoes with a T2* map combined across runs
+        (``--combine-t2star``), instead of the run's own. ``fittype`` is then not compared.
 
     Returns
     -------
@@ -190,6 +194,14 @@ def fmriprep_combination_warnings(
     fMRIPrep fit T2* with "curvefit"
     fMRIPrep combined the echoes with a T2*-weighted average
     tedana removed the global signal from the optimally combined data before its ICA
+    >>> (warning,) = fmriprep_combination_warnings(
+    ...     configs,
+    ...     fittype='curvefit',
+    ...     combmode='t2s',
+    ...     combined_t2star=True,
+    ... )
+    >>> warning.split(',')[0]
+    'tedana combined the echoes with the T2* map combined across runs (--combine-t2star)'
     """
     from fmripost.utils.planning import agreed_setting
 
@@ -207,7 +219,12 @@ def fmriprep_combination_warnings(
         except ValueError:
             fit_method = None
 
-    if fittype is None:
+    if combined_t2star:
+        warnings.append(
+            'tedana combined the echoes with the T2* map combined across runs '
+            f"(--combine-t2star), but fMRIPrep with the run's own, {consequence}"
+        )
+    elif fittype is None:
         pass
     elif not fmriprep_configs:
         warnings.append(

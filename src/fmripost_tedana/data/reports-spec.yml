@@ -85,6 +85,31 @@ sections:
       tedana's description of the methods of this run, with the numbers of components.
     subtitle: Methods of tedana
 
+- name: T2* maps combined across runs
+  ordering: session,task,acquisition,ceagent,reconstruction,direction,space
+  reportlets:
+  - bids: {datatype: figures, desc: t2starCombined, suffix: T2starmap}
+    caption: |
+      With --combine-t2star, the average of the T2* maps of the runs, in seconds, in the T2*
+      space (--t2star-space). tedana was given this map, resampled to each run.
+    subtitle: Combined T2*
+  - bids: {datatype: figures, desc: t2starSimilarity, suffix: T2starmap}
+    caption: |
+      Left, the spatial correlation of the T2* maps of each pair of runs, in the voxels valid in
+      both; right, the median absolute difference of their T2*, in milliseconds.
+      A run that differs from the others may be poorly aligned, or have a poor T2* fit.
+    subtitle: Similarity of the runs' T2* maps
+  - bids: {datatype: figures, desc: t2starSpread, suffix: T2starmap}
+    caption: |
+      The standard deviation, in milliseconds, of the runs' T2* in each voxel valid in at
+      least two runs. The combined map is less certain where the runs disagree.
+    subtitle: Spread of T2* across runs
+  - bids: {datatype: figures, desc: t2starCoverage, suffix: T2starmap}
+    caption: |
+      The number of runs with a valid T2* in each voxel. Voxels valid in fewer than half of the
+      runs were not combined, and keep each run's own T2*.
+    subtitle: Runs valid in each voxel
+
 - name: About
   nested: true
   reportlets:

@@ -275,6 +275,75 @@ class Tedana(SimpleInterface):
         )
 
 
+class _T2SMapInputSpec(BaseInterfaceInputSpec):
+    in_files = InputMultiObject(
+        File(exists=True),
+        mandatory=True,
+        desc='Preprocessed BOLD series of each echo, in the same space, ordered by echo',
+    )
+    echo_times = traits.List(
+        traits.Float,
+        mandatory=True,
+        desc='Echo time of each file in in_files, in seconds',
+    )
+    mask = File(exists=True, mandatory=True, desc='Brain mask in the space of in_files')
+    dummy_scans = traits.Int(0, usedefault=True, desc='Number of non-steady-state volumes')
+    masktype = traits.List(
+        traits.Enum('dropout', 'decay', 'none'),
+        value=['dropout'],
+        usedefault=True,
+        desc='Methods by which tedana defines its adaptive mask',
+    )
+    fittype = traits.Enum('curvefit', 'loglin', usedefault=True, desc='T2*/S0 fitting method')
+    interpolate_failing_voxels = traits.Bool(
+        False,
+        usedefault=True,
+        desc='Interpolate T2* and S0 where the monoexponential fit failed',
+    )
+    backend = traits.Enum('cpu', 'cuda', 'auto', usedefault=True, desc='Compute backend')
+    n_threads = traits.Int(1, usedefault=True, desc='Number of threads tedana may use')
+
+
+class _T2SMapOutputSpec(TraitedSpec):
+    t2star = File(exists=True, desc='T2* map, in seconds')
+
+
+class T2SMap(SimpleInterface):
+    """Estimate T2* with tedana's ``t2smap``, as :class:`Tedana` estimates it."""
+
+    input_spec = _T2SMapInputSpec
+    output_spec = _T2SMapOutputSpec
+
+    def _run_interface(self, runtime):
+        from tedana.workflows import t2smap_workflow
+        from threadpoolctl import threadpool_limits
+
+        if len(self.inputs.in_files) != len(self.inputs.echo_times):
+            raise ValueError(
+                f'{len(self.inputs.in_files)} echoes, '
+                f'but {len(self.inputs.echo_times)} echo times were given.'
+            )
+
+        out_dir = os.path.join(runtime.cwd, 't2smap')
+        with threadpool_limits(limits=self.inputs.n_threads, user_api=None):
+            t2smap_workflow(
+                data=list(self.inputs.in_files),
+                tes=list(self.inputs.echo_times),
+                out_dir=out_dir,
+                mask=self.inputs.mask,
+                dummy_scans=self.inputs.dummy_scans,
+                masktype=list(self.inputs.masktype),
+                fittype=self.inputs.fittype,
+                interpolate_failing_voxels=self.inputs.interpolate_failing_voxels,
+                n_threads=self.inputs.n_threads,
+                backend=self.inputs.backend,
+                overwrite=True,
+            )
+
+        self._results['t2star'] = os.path.join(out_dir, 'T2starmap.nii.gz')
+        return runtime
+
+
 TEDANA_SUMMARY_TEMPLATE = """\
 \t\t<details open>
 \t\t<summary>tedana</summary>

@@ -73,6 +73,9 @@ For each run, they show:
 - *tedana*'s description of the methods of the run, with its references.
   Unlike the boilerplate of the report, it includes the numbers of components.
 
+With ``--combine-t2star``, they also show the combined T2* map, and how well the T2* maps of
+the runs agree (see :ref:`combine_t2star`).
+
 *tedana*'s own report, with the time series, spectrum and maps of each component,
 is copied with its figures and its description of the methods
 (``report.txt`` and ``references.bib``) to::
@@ -127,6 +130,8 @@ They describe the combined echoes, so they have no ``echo`` entity::
   When *fMRIPrep*'s T2* map is used (see :ref:`tedana_inputs`), ``T2starmap`` is
   *fMRIPrep*'s, and there is no ``S0map``: *fMRIPrep* writes none, and *tedana* does not
   estimate S0 when it is given a T2* map.
+  With ``--combine-t2star``, ``T2starmap`` is the map combined across runs, resampled to the
+  run, and there is no ``S0map`` either.
 - ``desc-adaptiveGoodSignal_mask``: the number of echoes with good signal in each voxel.
 - ``desc-ICA_components`` and ``desc-ICA_mixing``: the maps and time series of
   the ICA components.
@@ -135,6 +140,24 @@ They describe the combined echoes, so they have no ``echo`` entity::
 
 The non-steady-state volumes at the beginning of each run are not included in
 the BOLD series and component time series.
+
+With ``--combine-t2star`` (see :ref:`combine_t2star`), the combined map is also written in
+the T2* space, with the entities that the combined runs share::
+
+  sub-<label>/
+    func/
+      sub-<label>_[shared specifiers]_space-<space>[_cohort-<label>][_res-<res>]_desc-combined_T2starmap.nii.gz
+      sub-<label>_[shared specifiers]_space-<space>[_cohort-<label>][_res-<res>]_desc-combined_T2starmap.json
+      sub-<label>_[shared specifiers]_space-<space>[_cohort-<label>][_res-<res>]_desc-combinedT2star_mask.nii.gz
+      sub-<label>_[specifiers]_desc-run_T2starmap.nii.gz
+
+- ``desc-combined_T2starmap``: the T2* (in seconds) averaged across runs.
+  The JSON file lists the maps it was made from, and the weight of each run.
+- ``desc-combinedT2star_mask``: the voxels that were combined.
+  Elsewhere, each run keeps its own T2*.
+- ``desc-run_T2starmap``: the run's own T2* map, in its BOLD reference.
+  It is only written when it was estimated by *tedana*'s ``t2smap``, rather than by
+  *fMRIPrep*.
 
 
 Output spaces

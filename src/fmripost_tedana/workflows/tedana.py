@@ -110,6 +110,7 @@ def init_tedana_wf(
     tree: str | None = None,
     t2star: str | None = None,
     t2star_source: str | None = None,
+    combined_t2star: bool = False,
     mixing: str | None = None,
     external_regressors: dict | None = None,
     inputs_description: str | None = None,
@@ -160,6 +161,9 @@ def init_tedana_wf(
         Without it, there is no S0 map.
     t2star_source : :obj:`str` or None
         Where ``t2star`` comes from: ``'fmriprep'``, or the name of its dataset.
+    combined_t2star : :obj:`bool`
+        Whether the T2* map given to tedana is combined across runs
+        (``--combine-t2star``), and comes from the ``t2star`` input, not from ``t2star``.
     mixing : :obj:`str` or None
         ICA mixing matrix, given to tedana instead of running its PCA and ICA.
         Rows of zeros at its beginning (the non-steady-state volumes, in
@@ -182,6 +186,8 @@ def init_tedana_wf(
         Preprocessed BOLD series of each echo, in the BOLD reference, ordered by echo.
     bold_mask
         Brain mask in the space of ``echo_files``.
+    t2star
+        T2* map combined across runs, in the BOLD reference (with ``combined_t2star``).
     warnings
         Warnings about the run, shown in the summary of the visual report.
 
@@ -242,7 +248,12 @@ def init_tedana_wf(
 
     tree = tree or config.workflow.tree
     fit_desc = 'log-linear' if config.workflow.fittype == 'loglin' else 'monoexponential'
-    if t2star_source == 'fmriprep':
+    if combined_t2star:
+        t2star_desc = (
+            'The echoes were combined with a weighted average, with weights based on the T2* '
+            'map combined across runs [@posse1999].\n'
+        )
+    elif t2star_source == 'fmriprep':
         t2star_desc = (
             f'T2* was not re-estimated: the echoes were combined with a weighted average, '
             f'with weights based on the T2* map that *fMRIPrep* had estimated with a {fit_desc} '
@@ -324,7 +335,7 @@ are in the run's section of this report.
 """
 
     inputnode = pe.Node(
-        niu.IdentityInterface(fields=['echo_files', 'bold_mask', 'warnings']),
+        niu.IdentityInterface(fields=['echo_files', 'bold_mask', 't2star', 'warnings']),
         name='inputnode',
     )
     outputnode = pe.Node(
@@ -374,7 +385,9 @@ are in the run's section of this report.
     if config.workflow.n_independent_echos is not None:
         tedana.inputs.n_independent_echos = config.workflow.n_independent_echos
 
-    if t2star:
+    if combined_t2star:
+        workflow.connect([(inputnode, tedana, [('t2star', 't2smap')])])
+    elif t2star:
         tedana.inputs.t2smap = t2star
 
     if mixing:
@@ -405,7 +418,7 @@ are in the run's section of this report.
         combine.inputs.names = names
         workflow.connect([(combine, tedana, [('out_file', 'external_regressors')])])
 
-    has_s0 = not t2star
+    has_s0 = not (t2star or combined_t2star)
     workflow.connect([
         (inputnode, tedana, [
             ('echo_files', 'in_files'),

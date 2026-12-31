@@ -27,10 +27,13 @@ fMRIPost-tedana workflows
 .. autofunction:: init_fmripost_tedana_wf
 .. autofunction:: init_single_subject_wf
 .. autofunction:: collect_bold_files
+.. autoclass:: RunSetup
+.. autofunction:: prepare_run
 .. autofunction:: init_single_run_wf
 
 """
 
+import dataclasses
 import re
 import sys
 from copy import deepcopy
@@ -229,11 +232,104 @@ Functional data postprocessing
 """
     workflow.__desc__ += func_pre_desc
 
-    for bold_file in bold_files:
-        single_run_wf = init_single_run_wf(bold_file)
-        workflow.add_nodes([single_run_wf])
+    runs = [prepare_run(bold_file) for bold_file in bold_files]
+    combined = set()
+    if config.workflow.combine_t2star:
+        combined = _combine_t2star(workflow, runs)
+
+    for run in runs:
+        if run.bold_file not in combined:
+            workflow.add_nodes([init_single_run_wf(run.bold_file, setup=run)])
 
     return clean_datasinks(workflow)
+
+
+def _combine_t2star(workflow, runs) -> set[str]:
+    """Denoise the runs whose T2* maps can be combined, with the combined map.
+
+    The runs are grouped by :func:`~fmripost_tedana.utils.t2star.plan_t2star_groups`.
+    A run that is alone in its group is left to be denoised with its own T2*.
+
+    Returns
+    -------
+    set of str
+        The ``bold_file`` of the runs whose workflows were added.
+    """
+    from fmripost_tedana.utils.t2star import (
+        DEFAULT_T2STAR_SPACE,
+        parse_t2star_space,
+        plan_t2star_groups,
+    )
+    from fmripost_tedana.workflows.runs import warn_or_raise
+    from fmripost_tedana.workflows.t2star import init_combine_t2star_wf, init_run_t2star_wf
+
+    space, spec = parse_t2star_space(config.workflow.t2star_space or DEFAULT_T2STAR_SPACE)
+    combined = set()
+    for i_group, group in enumerate(plan_t2star_groups(runs, space, spec)):
+        if len(group.runs) < 2:
+            warn_or_raise(
+                '--combine-t2star: no other run shares the T2* space '
+                f'({config.workflow.t2star_space or DEFAULT_T2STAR_SPACE}), echo times, voxel '
+                f'size and readout time of {Path(group.runs[0].name_source).name}, '
+                'so its own T2* is used.'
+            )
+            continue
+
+        if group.runs[0].acquisition[-1] is None:
+            names = ', '.join(Path(run.name_source).name for run in group.runs)
+            warn_or_raise(
+                '--combine-t2star: the readout times of these runs could not be compared, as '
+                f'their metadata have no TotalReadoutTime: {names}. Their T2* maps are '
+                'combined, which assumes that their readouts are alike.'
+            )
+
+        combine_wf = init_combine_t2star_wf(
+            group=group,
+            space=space,
+            spec=spec,
+            method=config.workflow.combine_t2star,
+            name=f'combine_t2star_{i_group}_wf',
+        )
+        for i_run, run in enumerate(group.runs):
+            combined.add(run.bold_file)
+            single_run_wf = init_single_run_wf(run.bold_file, setup=run, combined_t2star=True)
+            setattr(
+                combine_wf.inputs.inputnode,
+                f'bold_mask_{i_run}',
+                run.run_inputs.bold_mask,
+            )
+            workflow.connect([
+                (combine_wf, single_run_wf, [
+                    (f'outputnode.t2star_{i_run}', 'inputnode.t2star'),
+                ]),
+            ])  # fmt:skip
+            if run.tedana_inputs['t2star']:
+                setattr(
+                    combine_wf.inputs.inputnode,
+                    f't2star_{i_run}',
+                    run.tedana_inputs['t2star'],
+                )
+                continue
+
+            run_t2star_wf = init_run_t2star_wf(
+                setup=run,
+                name=_get_wf_name(run.name_source, 'run_t2star'),
+            )
+            workflow.connect([
+                (run_t2star_wf, combine_wf, [
+                    ('outputnode.t2star', f'inputnode.t2star_{i_run}'),
+                ]),
+            ])  # fmt:skip
+            if run.generation is not None:
+                # The echoes are generated once, for both T2* and tedana
+                workflow.connect([
+                    (run_t2star_wf, single_run_wf, [
+                        ('outputnode.echo_files', 'inputnode.echo_files'),
+                        ('outputnode.bold_minimal', 'inputnode.bold_minimal'),
+                    ]),
+                ])  # fmt:skip
+
+    return combined
 
 
 def collect_bold_files(subject_id: str) -> list[str]:
@@ -269,45 +365,73 @@ def collect_bold_files(subject_id: str) -> list[str]:
     return first_echoes(echoes)
 
 
-def init_single_run_wf(bold_file):
-    """Set up a single-run workflow for fMRIPost-tedana.
+@dataclasses.dataclass(frozen=True)
+class RunSetup:
+    """What the workflows of one BOLD run are built from (see :func:`prepare_run`)."""
 
-    The run's inputs are collected from the fMRIPrep derivatives with *nipost*
-    (:func:`~fmripost.utils.collect.collect_run`). tedana denoises the echoes of
-    the run in its BOLD reference (``func``): fMRIPrep's preprocessed echoes, or else the
-    raw echoes, generated as fMRIPrep would have
-    (:mod:`~fmripost_tedana.workflows.echoes`).
-    tedana's outputs are then written in each output space
-    (:mod:`~fmripost_tedana.workflows.outputs`).
+    #: The first echo of the run: raw, or preprocessed in derivatives-only mode
+    bold_file: str
+    #: Name source of the run's outputs, without the ``echo`` entity
+    name_source: str
+    #: fMRIPrep derivatives datasets the run's inputs come from
+    fmriprep_dirs: list
+    #: fMRIPrep's configurations that processed the run
+    fmriprep_configs: dict
+    #: The run's collected derivatives
+    run_inputs: object
+    #: How the outputs are written in each space (:class:`~.outputs.OutputPlan`)
+    output_plan: object
+    #: Number of non-steady-state volumes, which tedana removes
+    skip_vols: int
+    #: The echoes tedana denoises (raw, if they are generated), in echo order
+    echo_files: list
+    #: Echo time of each echo, in seconds
+    echo_times: list
+    #: Metadata of each echo, if they are generated
+    metadata: list | None
+    #: How fMRIPrep processed the run, if the echoes are generated, and ``None`` otherwise
+    generation: object
+    #: What the T2* of the run depends on (see :func:`~.utils.t2star.acquisition_key`)
+    acquisition: tuple
+    #: Number of volumes, with the non-steady-state volumes
+    n_volumes: int
+    #: Memory estimates of an echo (see ``utils.misc.estimate_bold_mem_usage``)
+    mem_gb: dict
+    #: Files given to tedana, as arguments of :func:`~.tedana.init_tedana_wf`
+    tedana_inputs: dict
+    #: Warnings about the run, shown in the visual report
+    warnings: tuple
 
-    ``bold_file`` is the first echo of the run: raw in raw+derivatives mode, or fMRIPrep's
-    preprocessed echo in derivatives-only mode. Outputs and workflows are named without
-    the ``echo`` entity.
+
+def prepare_run(bold_file) -> RunSetup:
+    """Collect the inputs of a run, and decide how to obtain its echoes and outputs.
+
+    ``bold_file`` is the first echo of the run (see :func:`init_single_run_wf`).
+
+    Raises
+    ------
+    ValueError
+        If something the run needs is missing.
     """
     import nibabel as nb
     from fmripost.utils import fmriprep_records as records
     from fmripost.utils.collect import collect_run, drop_echo
     from fmripost.utils.misc import estimate_bold_mem_usage
     from fmripost.utils.planning import get_output_spaces
-    from niworkflows.engine.workflows import LiterateWorkflow as Workflow
 
-    from fmripost_tedana.utils.bids import fmriprep_combination_warnings, get_echo_times
+    from fmripost_tedana.utils.bids import get_echo_times
     from fmripost_tedana.utils.processing import PROCESSING_SPACE, REQUIRED_REFERENCES
-    from fmripost_tedana.workflows import outputs
-    from fmripost_tedana.workflows.echoes import init_raw_echoes_wf, select_echoes
+    from fmripost_tedana.utils.t2star import acquisition_key, t2star_references
+    from fmripost_tedana.workflows.echoes import select_echoes
     from fmripost_tedana.workflows.outputs import plan_outputs
     from fmripost_tedana.workflows.runs import (
-        absorb_desc,
         fmriprep_dirs,
         log_run_inputs,
         resolve_generation,
-        warn_or_raise,
     )
-    from fmripost_tedana.workflows.tedana import denoising_methods, init_tedana_wf
 
     output_spaces = get_output_spaces(config.workflow.spaces, allow_surfaces=True)
     cifti_density = config.workflow.cifti_output or None
-    has_raw_bold = bool(config.execution.derivatives)
     force_resample = 'resample' in (config.workflow.force or ())
 
     # Outputs describe the combined series of the run, which has no echo,
@@ -315,16 +439,13 @@ def init_single_run_wf(bold_file):
     name_source = re.sub(r'_(space|res|desc)-[a-zA-Z0-9]+(?=_)', '', drop_echo(bold_file))
     run_name = Path(name_source).name
 
-    workflow = Workflow(name=_get_wf_name(name_source, 'single_run'))
-    workflow.__desc__ = ''
-
     datasets = fmriprep_dirs()
     run_inputs = collect_run(
         bold_file,
         fmriprep_dirs=datasets,
         processing_space=PROCESSING_SPACE,
         required_references=REQUIRED_REFERENCES,
-        references=output_spaces,
+        references=[*output_spaces, *t2star_references()],
         cifti_density=cifti_density,
         filters=config.execution.bids_filters,
     )
@@ -357,11 +478,20 @@ def init_single_run_wf(bold_file):
         bold_file,
         run_inputs=run_inputs,
         fmriprep_dirs=datasets,
-        has_raw_bold=has_raw_bold,
+        has_raw_bold=bool(config.execution.derivatives),
         force_resample=force_resample,
     )
     echo_times = get_echo_times(echo_files, layouts=[config.execution.layout])
     n_volumes, mem_gb = estimate_bold_mem_usage(echo_files[0])
+    metadata, generation = None, None
+    if generate_echoes:
+        metadata = [config.execution.layout.get_metadata(echo_file) for echo_file in echo_files]
+        generation = resolve_generation(
+            bold_file=echo_files[0],
+            metadata=metadata[0],
+            run_inputs=run_inputs,
+            fmriprep_dirs=datasets,
+        )
 
     configs = records.find_fmriprep_configs(datasets, run_inputs.entities)
     run_warnings = []
@@ -375,6 +505,116 @@ def init_single_run_wf(bold_file):
         run_warnings=run_warnings,
     )
 
+    if generation is not None:
+        run_warnings += _generation_warnings(generation, fmap_id=run_inputs.fmap_id)
+
+    return RunSetup(
+        bold_file=bold_file,
+        name_source=name_source,
+        fmriprep_dirs=datasets,
+        fmriprep_configs=configs,
+        run_inputs=run_inputs,
+        output_plan=output_plan,
+        skip_vols=skip_vols,
+        echo_files=echo_files,
+        echo_times=echo_times,
+        metadata=metadata,
+        generation=generation,
+        acquisition=acquisition_key(
+            echo_times,
+            nb.load(echo_files[0]).header.get_zooms()[:3],
+            _bold_metadata(bold_file).get('TotalReadoutTime'),
+        ),
+        n_volumes=n_volumes,
+        mem_gb=mem_gb,
+        tedana_inputs=tedana_inputs,
+        warnings=tuple(run_warnings),
+    )
+
+
+def init_setup_echoes_wf(setup):
+    """Generate the echoes of a run from the raw ones (see :func:`~.echoes.init_raw_echoes_wf`)."""
+    from fmripost_tedana.workflows.echoes import init_raw_echoes_wf
+
+    return init_raw_echoes_wf(
+        echo_files=setup.echo_files,
+        metadata=setup.metadata,
+        generation=setup.generation,
+        run_inputs=setup.run_inputs,
+        omp_nthreads=config.nipype.omp_nthreads,
+        reason=(
+            'as requested with `--force resample`'
+            if 'resample' in (config.workflow.force or ())
+            else "*fMRIPrep*'s preprocessed echoes were not available"
+        ),
+    )
+
+
+def init_single_run_wf(bold_file, *, setup=None, combined_t2star=False):
+    """Set up a single-run workflow for fMRIPost-tedana.
+
+    The run's inputs are collected from the fMRIPrep derivatives with *nipost*
+    (:func:`~fmripost.utils.collect.collect_run`). tedana denoises the echoes of
+    the run in its BOLD reference (``func``): fMRIPrep's preprocessed echoes, or else the
+    raw echoes, generated as fMRIPrep would have
+    (:mod:`~fmripost_tedana.workflows.echoes`).
+    tedana's outputs are then written in each output space
+    (:mod:`~fmripost_tedana.workflows.outputs`).
+
+    ``bold_file`` is the first echo of the run: raw in raw+derivatives mode, or fMRIPrep's
+    preprocessed echo in derivatives-only mode. Outputs and workflows are named without
+    the ``echo`` entity.
+
+    Parameters
+    ----------
+    bold_file : :obj:`str`
+        The first echo of the run.
+    setup : :class:`RunSetup` or None
+        The run's inputs, if :func:`prepare_run` already collected them.
+    combined_t2star : :obj:`bool`
+        Whether tedana is given a T2* map combined across runs (``--combine-t2star``).
+
+    Inputs
+    ------
+    t2star
+        The combined T2* map, in the run's BOLD reference (with ``combined_t2star``).
+    echo_files, bold_minimal
+        The generated echoes, and the raw echoes they were resampled from (with
+        ``combined_t2star``, when the echoes were generated to estimate the run's T2*;
+        see :func:`~fmripost_tedana.workflows.t2star.init_run_t2star_wf`).
+    """
+    import nibabel as nb
+    from nipype.interfaces import utility as niu
+    from niworkflows.engine.workflows import LiterateWorkflow as Workflow
+
+    from fmripost_tedana.utils.bids import fmriprep_combination_warnings
+    from fmripost_tedana.workflows import outputs
+    from fmripost_tedana.workflows.runs import absorb_desc, warn_or_raise
+    from fmripost_tedana.workflows.tedana import denoising_methods, init_tedana_wf
+
+    if setup is None:
+        setup = prepare_run(bold_file)
+
+    name_source = setup.name_source
+    run_name = Path(name_source).name
+    run_inputs = setup.run_inputs
+    output_plan = setup.output_plan
+    skip_vols = setup.skip_vols
+    echo_files = setup.echo_files
+    echo_times = setup.echo_times
+    tedana_inputs = setup.tedana_inputs
+    generation = setup.generation
+    run_warnings = list(setup.warnings)
+    # The echoes were generated to estimate the T2* map of the run, which was combined
+    given_echoes = combined_t2star and generation is not None and not tedana_inputs['t2star']
+
+    workflow = Workflow(name=_get_wf_name(name_source, 'single_run'))
+    workflow.__desc__ = ''
+    inputnode = None
+    if combined_t2star:
+        fields = ['t2star', *(['echo_files', 'bold_minimal'] if given_echoes else [])]
+        inputnode = pe.Node(niu.IdentityInterface(fields=fields), name='inputnode')
+
     tedana_wf = init_tedana_wf(
         bold_file=name_source,
         echo_times=echo_times,
@@ -382,39 +622,31 @@ def init_single_run_wf(bold_file):
         mem_gb=_tedana_mem_gb(echo_files),
         bold_shape=nb.load(echo_files[0]).shape,
         native_outputs=output_plan.native,
+        combined_t2star=combined_t2star,
         **tedana_inputs,
     )
     tedana_wf.inputs.inputnode.bold_mask = run_inputs.bold_mask
-    has_s0 = not tedana_inputs['t2star']
-    raw_echoes_wf = None
-    if generate_echoes:
-        metadata = [config.execution.layout.get_metadata(echo_file) for echo_file in echo_files]
-        generation = resolve_generation(
-            bold_file=echo_files[0],
-            metadata=metadata[0],
-            run_inputs=run_inputs,
-            fmriprep_dirs=datasets,
-        )
-        raw_echoes_wf = init_raw_echoes_wf(
-            echo_files=echo_files,
-            metadata=metadata,
-            generation=generation,
-            run_inputs=run_inputs,
-            omp_nthreads=config.nipype.omp_nthreads,
-            reason=(
-                'as requested with `--force resample`'
-                if force_resample
-                else "*fMRIPrep*'s preprocessed echoes were not available"
-            ),
-        )
+    has_s0 = not (tedana_inputs['t2star'] or combined_t2star)
+    if combined_t2star:
+        workflow.connect([(inputnode, tedana_wf, [('t2star', 'inputnode.t2star')])])
+
+    # Where the generated echoes, and the raw echoes they are resampled from, come from
+    minimal_source = None
+    if given_echoes:
+        workflow.connect([(inputnode, tedana_wf, [('echo_files', 'inputnode.echo_files')])])
+        minimal_source = (inputnode, 'bold_minimal')
+    elif generation is not None:
+        raw_echoes_wf = init_setup_echoes_wf(setup)
         absorb_desc(workflow, raw_echoes_wf)
         workflow.connect([
             (raw_echoes_wf, tedana_wf, [('outputnode.echo_files', 'inputnode.echo_files')]),
         ])  # fmt:skip
-        run_warnings += _generation_warnings(generation, fmap_id=run_inputs.fmap_id)
+        minimal_source = (raw_echoes_wf, 'outputnode.bold_minimal')
     else:
         tedana_wf.inputs.inputnode.echo_files = echo_files
-        workflow.add_nodes([tedana_wf])
+        if not combined_t2star:
+            # Connected to the T2* map otherwise
+            workflow.add_nodes([tedana_wf])
 
     init_carpetplots(
         workflow,
@@ -436,10 +668,11 @@ def init_single_run_wf(bold_file):
             fittype = None
 
         for warning in fmriprep_combination_warnings(
-            configs,
+            setup.fmriprep_configs,
             fittype=fittype,
             combmode=config.workflow.combmode,
             gscontrol=config.workflow.gscontrol,
+            combined_t2star=combined_t2star,
         ):
             warn_or_raise(f'{run_name}: {warning}.')
             run_warnings.append(warning)
@@ -455,11 +688,11 @@ def init_single_run_wf(bold_file):
             run_inputs=run_inputs,
             run_name=run_name,
             echo_times=echo_times,
-            has_raw_bold=has_raw_bold,
-            raw_echoes_wf=raw_echoes_wf,
-            echo_files=echo_files if generate_echoes else None,
-            generation=generation if generate_echoes else None,
-            fmriprep_dirs=datasets,
+            has_raw_bold=bool(config.execution.derivatives),
+            minimal=minimal_source,
+            echo_files=echo_files if generation is not None else None,
+            generation=generation,
+            fmriprep_dirs=setup.fmriprep_dirs,
             run_warnings=run_warnings,
         )
 
@@ -473,8 +706,8 @@ def init_single_run_wf(bold_file):
         skip_vols=skip_vols,
         has_s0=has_s0,
         repetition_time=_bold_metadata(echo_files[0])['RepetitionTime'],
-        mem_gb=mem_gb['resampled'],
-        n_volumes=n_volumes,
+        mem_gb=setup.mem_gb['resampled'],
+        n_volumes=setup.n_volumes,
         raw_echoes=raw_echoes,
         minimal=minimal,
     )
@@ -496,7 +729,7 @@ def _raw_echoes_for_outputs(
     run_name,
     echo_times,
     has_raw_bold,
-    raw_echoes_wf,
+    minimal,
     echo_files,
     generation,
     fmriprep_dirs,
@@ -504,12 +737,12 @@ def _raw_echoes_for_outputs(
 ):
     """Find the raw echoes the generated output spaces are rebuilt from, if any.
 
-    The raw echoes tedana denoised (``echo_files``, generated by ``raw_echoes_wf`` as
-    ``generation`` resolved) are reused. Otherwise, the raw echoes of the run are used
-    when the raw dataset is given and fMRIPrep wrote what resampling them needs. Without
-    them, or with tedana's global
-    signal regression (``--gscontrol gsr``), which a rebuilt series would not have,
-    tedana's combined series is resampled instead. Only called with
+    The raw echoes tedana denoised (``echo_files``, generated as ``generation`` resolved,
+    and prepared by the workflow and field ``minimal``) are reused. Otherwise, the raw
+    echoes of the run are used when the raw dataset is given and fMRIPrep wrote what
+    resampling them needs. Without them, or with tedana's global signal regression
+    (``--gscontrol gsr``), which a rebuilt series would not have, tedana's combined
+    series is resampled instead. Only called with
     :data:`~fmripost_tedana.workflows.outputs.REBUILD_FROM_RAW_ECHOES`.
 
     Returns
@@ -539,7 +772,6 @@ def _raw_echoes_for_outputs(
     if echo_files is not None:
         raw = list(echo_files)
         metadata = [layout.get_metadata(echo_file) for echo_file in raw]
-        minimal = (raw_echoes_wf, 'outputnode.bold_minimal')
     else:
         raw = run_echoes(bold_file) if has_raw_bold else []
         missing = missing_for_echoes(run_inputs) if raw else []

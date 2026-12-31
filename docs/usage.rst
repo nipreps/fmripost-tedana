@@ -137,6 +137,12 @@ interpolation of the voxels where the fit fails, and its dummy scans excluded:
 These settings default to *fMRIPrep*'s.
 With *fMRIPrep*'s T2* map, there is no S0 map: *fMRIPrep* writes none.
 
+With ``--combine-t2star``, the T2* maps of the runs, from either source, are averaged before
+they are given to *tedana* (see :ref:`combine_t2star`)::
+
+    $ fmripost_tedana /data/fmriprep /data/out participant \
+        --combine-t2star mean --t2star-space session
+
 Selecting sessions
 ------------------
 
