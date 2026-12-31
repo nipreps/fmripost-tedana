@@ -37,9 +37,15 @@ Workflows
 .. automodule:: fmripost_tedana.workflows.base
 .. automodule:: fmripost_tedana.workflows.tedana
 .. automodule:: fmripost_tedana.workflows.echoes
+.. automodule:: fmripost_tedana.workflows.t2star
 .. automodule:: fmripost_tedana.workflows.outputs
 
 Inputs of tedana
 ----------------
 
 .. automodule:: fmripost_tedana.utils.tedana_inputs
+
+Combination of T2* maps across runs
+-----------------------------------
+
+.. automodule:: fmripost_tedana.utils.t2star

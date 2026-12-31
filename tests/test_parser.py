@@ -616,3 +616,42 @@ def test_no_echo_idx(tmp_path):
     """tedana needs every echo, so there is no --echo-idx."""
     with pytest.raises(SystemExit):
         _parse(tmp_path, '--echo-idx', '2')
+
+
+@pytest.mark.parametrize(
+    ('args', 'method', 'space'),
+    [
+        ([], None, None),
+        (['--combine-t2star', 'mean'], 'mean', None),
+        (
+            ['--combine-t2star', 'weighted-mean', '--t2star-space', 'session'],
+            'weighted-mean',
+            'session',
+        ),
+        (
+            ['--combine-t2star', 'mean', '--t2star-space', 'MNI152NLin6Asym:res-2'],
+            'mean',
+            'MNI152NLin6Asym:res-2',
+        ),
+    ],
+)
+def test_combine_t2star(tmp_path, restore_config, args, method, space):
+    config = restore_config
+    _config_parse(tmp_path, *args)
+    assert config.workflow.combine_t2star == method
+    assert config.workflow.t2star_space == space
+
+
+@pytest.mark.parametrize(
+    'args',
+    [
+        ['--combine-t2star', 'median'],
+        # Each run has its own BOLD reference
+        ['--combine-t2star', 'mean', '--t2star-space', 'func'],
+        ['--combine-t2star', 'mean', '--t2star-space', 'NotATemplate'],
+        ['--t2star-space', 'session'],
+    ],
+)
+def test_combine_t2star_invalid(tmp_path, restore_config, args):
+    with pytest.raises(SystemExit):
+        _config_parse(tmp_path, *args)

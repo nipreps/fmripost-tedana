@@ -72,6 +72,17 @@ def _build_parser(**kwargs):
             raise parser.error(f'Path should point to a file (or symlink of file): <{path}>.')
         return path
 
+    def _t2star_space(value, parser):
+        """Check a --t2star-space value, and return it as given."""
+        from fmripost_tedana.utils.t2star import parse_t2star_space
+
+        try:
+            parse_t2star_space(value)
+        except ValueError as err:
+            raise parser.error(str(err)) from None
+
+        return value.strip()
+
     def _min_one(value, parser):
         """Ensure an argument is not lower than 1."""
         value = int(value)
@@ -608,6 +619,41 @@ def _build_parser(**kwargs):
             'where it did not. Ignored with --fittype loglin.'
         ),
     )
+    g_combine = parser.add_argument_group('Options for combining T2* maps across runs')
+    g_combine.add_argument(
+        '--combine-t2star',
+        action='store',
+        choices=['mean', 'weighted-mean'],
+        default=None,
+        help=(
+            'Combine the T2* maps of the runs, and give tedana the combined map instead of each '
+            "run's own. Each run's T2* map (fMRIPrep's, or tedana's where it would be "
+            're-estimated, see --force t2star) is resampled to the space given by '
+            "--t2star-space, where the maps are averaged ('mean'), or averaged with each run "
+            "weighted by its number of volumes ('weighted-mean'). The combined map is resampled "
+            "back to each run's BOLD reference. Runs are combined when they share the T2* "
+            'space (the session or subject BOLD reference, the anatomical reference, or, for '
+            'templates, the subject), and have the same echo times, voxel size and readout '
+            'time. No S0 map is written for them.'
+        ),
+    )
+    g_combine.add_argument(
+        '--t2star-space',
+        action='store',
+        type=partial(_t2star_space, parser=parser),
+        default=None,
+        metavar='SPACE',
+        help=(
+            'The space the T2* maps are combined in, with --combine-t2star, written as '
+            'for --output-spaces (e.g., ``MNI152NLin6Asym:res-2``). Besides templates and '
+            '``T1w``/``anat``, ``session`` and ``subject`` name the BOLD references '
+            'fMRIPrep shares across runs with --bold-coreg-level session or subject. '
+            'Without a resolution, maps are combined at the resolution of the BOLD series. '
+            "A template is reached through fMRIPrep's anatomical transforms, and "
+            "TemplateFlow's template-to-template transforms when fMRIPrep's alone don't "
+            'reach it, in each direction. The default is ``anat``.'
+        ),
+    )
     g_tedana.add_argument(
         '--combmode',
         action='store',
@@ -983,6 +1029,9 @@ def parse_args(args=None, namespace=None):
             f'Cannot force and ignore {names} at the same time. '
             'Remove them from either the `--force` or the `--ignore` option.'
         )
+
+    if config.workflow.t2star_space and not config.workflow.combine_t2star:
+        parser.error('--t2star-space is only used with --combine-t2star.')
 
     masktype = config.workflow.masktype or ()
     if 'none' in masktype and len(set(masktype)) > 1:

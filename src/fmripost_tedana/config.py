@@ -624,6 +624,13 @@ class workflow(_Config):
     :mod:`fmripost_tedana.utils.tedana_inputs`)."""
     interpolate_failing_voxels = False
     """Interpolate T2* and S0 in the voxels where tedana's monoexponential fit failed."""
+    combine_t2star = None
+    """Combine the T2* maps of the runs (``mean`` or ``weighted-mean``), and give tedana the
+    combined map, or ``None`` to use each run's own T2*."""
+    t2star_space = None
+    """The space the T2* maps are combined in (``--t2star-space``), as a string parsed by
+    :func:`~fmripost_tedana.utils.t2star.parse_t2star_space`; ``None`` for
+    :data:`~fmripost_tedana.utils.t2star.DEFAULT_T2STAR_SPACE`."""
     combmode = 't2s'
     """Combination scheme of tedana for the echoes."""
     tedpca = 'aic'

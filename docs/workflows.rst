@@ -120,6 +120,73 @@ with ``--tedana-inputs`` (see :ref:`tedana_inputs`).
 are added to the visual report (see :ref:`outputs`).
 
 
+.. _combine_t2star:
+
+Combining T2* maps across runs
+------------------------------
+:py:mod:`~fmripost_tedana.workflows.t2star`
+
+T2* maps estimated from a single run are noisy, and the weights of the echoes depend on them.
+With ``--combine-t2star`` (``mean`` or ``weighted-mean``), the T2* maps of the runs are
+combined, and *tedana* is given the combined map for each run:
+
+1.  The T2* map of each run is the one *tedana* would otherwise be given: *fMRIPrep*'s,
+    or the one found with ``--tedana-inputs``.
+    Where T2* would be re-estimated (e.g., with ``--force t2star``, see
+    :ref:`tedana_inputs`), it is estimated first with *tedana*'s ``t2smap``, with the same
+    settings.
+2.  Each map is resampled to the T2* space (``--t2star-space``, written as for
+    ``--output-spaces``) with linear interpolation.
+    Only the voxels of the brain mask where the fit succeeded are used: voxels at the
+    limits of *tedana*'s fit (T2* of 1 ms or less, or 500 ms or more) are left out.
+3.  The maps are averaged (``mean``), or averaged with each run weighted by its number of
+    volumes, without the non-steady-state volumes (``weighted-mean``).
+    Only voxels valid in at least half of the runs are combined.
+4.  The combined map is resampled back to the BOLD reference of each run,
+    where it replaces the run's own T2* in the voxels it covers.
+5.  *tedana* combines the echoes of each run with that map, and denoises them.
+    As with any T2* map it is given, *tedana* does not estimate S0.
+
+The T2* space decides which runs are combined:
+
+``session``, ``subject``
+    *fMRIPrep*'s BOLD reference shared by the runs of a session or subject
+    (``--bold-coreg-level session`` or ``subject``), sampled at the resolution of the BOLD
+    series. Runs are combined when they share that reference, and their maps are resampled
+    with the run-to-session (or run-to-subject) transform only.
+``T1w``/``anat`` (default)
+    The anatomical reference, sampled at the resolution of the BOLD series.
+    Runs are combined when they share an anatomical reference, so sessions with their own
+    anatomical reference are combined separately.
+Templates (e.g., ``MNI152NLin6Asym:res-2``)
+    All runs of the subject are combined.
+    The maps are resampled to the template through a chain of *fMRIPrep*'s anatomical
+    transforms, and TemplateFlow's template-to-template transforms when *fMRIPrep*'s alone
+    don't reach it, as for ``--output-spaces``.
+    The chain back to each run is searched on its own, so *fMRIPrep*'s transforms from the
+    template are used where it wrote them, rather than inverting nonlinear transforms.
+
+T2* depends on the acquisition, so only runs with the same echo times, voxel size and total
+readout time are combined.
+Runs without a ``TotalReadoutTime`` in their metadata are combined with each other,
+with a warning, as their readouts cannot be compared.
+A run with no other run to combine with is denoised with its own T2* map,
+with a warning (an error with ``--error-on-warnings``).
+
+The report shows the combined map, and how well the runs' T2* maps agree in the T2* space:
+
+- the spatial correlation and the median absolute difference, in milliseconds, of the T2*
+  of each pair of runs, in the voxels valid in both;
+- the standard deviation of the runs' T2* in each voxel valid in at least two runs;
+- the number of runs valid in each voxel.
+
+*fMRIPrep* combined the echoes with each run's own T2* map. Its preprocessed series in the
+output spaces thus differs from the series *tedana* decomposed, and a warning is shown when
+it is denoised with *tedana*'s components (see :ref:`outputs`).
+With ``--force resample``, *tedana*'s own series is resampled instead, which needs the raw
+dataset.
+
+
 Outputs in other spaces
 -----------------------
 :py:mod:`~fmripost_tedana.workflows.outputs`
