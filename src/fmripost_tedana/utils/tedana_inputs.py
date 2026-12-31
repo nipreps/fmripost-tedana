@@ -16,7 +16,7 @@ entities that identify the run:
       query: {datatype: func, space: boldref, suffix: T2starmap, extension: .nii.gz}
     mixing:
       dataset: aroma
-      query: {model: aroma, param: mixing, suffix: timeseries, extension: .tsv}
+      query: {model: AROMA, param: mixing, suffix: timeseries, extension: .tsv}
     external_regressors:
       confounds:
         dataset: preprocessed
@@ -29,6 +29,8 @@ Entries left out keep their values in fMRIPost-tedana's default file
 .. autofunction:: load_tedana_inputs
 .. autofunction:: input_datasets
 .. autofunction:: collect_tedana_inputs
+.. autofunction:: count_mixing_rows
+.. autofunction:: drop_padded_rows
 .. autoclass:: TedanaRunInputs
 
 """
@@ -328,6 +330,50 @@ def select_columns(available: Sequence[str], columns: Sequence[str], *, source: 
         selected.extend(name for name in matches if name not in selected)
 
     return selected
+
+
+def count_mixing_rows(mixing_file: str | Path) -> tuple[int, int]:
+    """Count the rows of an ICA mixing matrix, and those that pad its beginning.
+
+    fMRIPost-AROMA's mixing matrix has a row for every volume of the run: the rows of the
+    non-steady-state volumes, which were removed before the ICA, are zeros.
+
+    Returns
+    -------
+    n_rows : :obj:`int`
+        Number of rows after the header, with the padding.
+    n_padded : :obj:`int`
+        Number of rows of zeros before the first row with another value.
+    """
+    with open(mixing_file, encoding='utf-8') as fobj:
+        rows = [line.split('\t') for line in fobj if line.strip()][1:]
+
+    n_padded = 0
+    for row in rows:
+        if any(float(value) != 0 for value in row):
+            break
+
+        n_padded += 1
+
+    return len(rows), n_padded
+
+
+def drop_padded_rows(mixing_file: str) -> str:
+    """Write an ICA mixing matrix without the rows of zeros that pad its beginning.
+
+    The other rows are copied as they are. The file keeps its name, in the current
+    directory. See :func:`count_mixing_rows`.
+    """
+    from pathlib import Path
+
+    from fmripost_tedana.utils.tedana_inputs import count_mixing_rows
+
+    _, n_padded = count_mixing_rows(mixing_file)
+    lines = Path(mixing_file).read_text(encoding='utf-8').splitlines()
+    header, *rows = [line for line in lines if line.strip()]
+    out_file = Path(Path(mixing_file).name).absolute()
+    out_file.write_text('\n'.join([header, *rows[n_padded:]]) + '\n', encoding='utf-8')
+    return str(out_file)
 
 
 def combine_regressors(regressors_files: list, columns: list, names: list) -> str:

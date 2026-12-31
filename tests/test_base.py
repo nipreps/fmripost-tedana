@@ -316,8 +316,12 @@ def test_init_single_run_wf_reestimated_t2star(setting, value):
         assert 'T2* and S0 were estimated' in tedana_wf.__desc__
 
 
-def test_init_single_run_wf_mixing(tmp_path):
-    """A mixing matrix from another dataset is checked against the run's volumes."""
+@pytest.mark.parametrize('skip_vols', [0, 2])
+def test_init_single_run_wf_mixing(tmp_path, monkeypatch, skip_vols):
+    """A mixing matrix from another dataset is checked against the run's volumes.
+
+    fMRIPost-AROMA's has rows of zeros for the non-steady-state volumes.
+    """
     import json
 
     from fmripost_tedana import config
@@ -328,29 +332,52 @@ def test_init_single_run_wf_mixing(tmp_path):
     (aroma / 'dataset_description.json').write_text(
         json.dumps({'Name': 'aroma', 'BIDSVersion': '1.10.0', 'DatasetType': 'derivative'}),
     )
-    mixing = func_dir / 'sub-01_task-rest_model-aroma_param-mixing_timeseries.tsv'
+    mixing = func_dir / (
+        'sub-01_task-rest_model-AROMA_space-MNI152NLin6Asym_res-2_param-mixing_timeseries.tsv'
+    )
     inputs_file = tmp_path / 'inputs.yml'
     inputs_file.write_text(
-        'mixing: {dataset: aroma, query: {model: aroma, param: mixing, suffix: timeseries}}\n'
+        'mixing: {dataset: aroma, query: {model: AROMA, param: mixing, suffix: timeseries}}\n'
         'description: Components from fMRIPost-AROMA.\n'
     )
     with mock_config():
         config.workflow.tedana_inputs = inputs_file
         config.execution.input_datasets = {'aroma': aroma}
+        monkeypatch.setattr(config.workflow, 'dummy_scans', skip_vols)
+        # The mock run has 10 volumes
+        n_kept = 10 - skip_vols
+        padding = '0.0\t0.0\n'
+        rows = '0.1\t0.2\n'
         try:
-            # The mock run has 10 volumes and no dummy scans
-            mixing.write_text('1\t2\n' + '0.1\t0.2\n' * 9)
-            with pytest.raises(ValueError, match='has 9 rows'):
+            mixing.write_text('1\t2\n' + padding * skip_vols + rows * (n_kept - 1))
+            with pytest.raises(ValueError, match=f'has {n_kept - 1} rows'):
                 init_single_run_wf(collect_bold_files('01')[0])
 
-            mixing.write_text('1\t2\n' + '0.1\t0.2\n' * 10)
+            # As many rows as volumes, but another number of non-steady-state volumes
+            mixing.write_text('1\t2\n' + padding * (skip_vols + 1) + rows * (n_kept - 1))
+            with pytest.raises(ValueError, match=f'after its {skip_vols + 1} initial rows'):
+                init_single_run_wf(collect_bold_files('01')[0])
+
+            # Without the padding
+            mixing.write_text('1\t2\n' + rows * n_kept)
+            init_single_run_wf(collect_bold_files('01')[0])
+
+            mixing.write_text('1\t2\n' + padding * skip_vols + rows * n_kept)
             run_wf = init_single_run_wf(collect_bold_files('01')[0])
         finally:
             config.workflow.tedana_inputs = None
             config.execution.input_datasets = {}
 
         tedana_wf = run_wf.get_node('tedana_wf')
-        assert tedana_wf.get_node('tedana').inputs.mixing_file == str(mixing)
+        assert tedana_wf.get_node('tedana').inputs.dummy_scans == skip_vols
+        drop_padding = tedana_wf.get_node('drop_padding')
+        assert drop_padding.inputs.mixing_file == str(mixing)
+        assert _edges(tedana_wf, 'drop_padding', 'tedana') == [('out_file', 'mixing_file')]
+        # tedana gets a row per volume it keeps
+        dropped = drop_padding.run().outputs.out_file
+        with open(dropped) as fobj:
+            assert fobj.read() == '1\t2\n' + rows * n_kept
+
         assert 'were not decomposed' in tedana_wf.__desc__
         assert 'Components from fMRIPost-AROMA.' in tedana_wf.__desc__
 
